@@ -33,6 +33,8 @@ object ProfileValidator {
 
     private val allowedFields = setOf(
         "schemaVersion", "type", "connectionMode", "remarks", "host", "port",
+        // Edge SSH separates the outer endpoint from the SSH service destination.
+        "sshHost", "sshPort",
         "sshUsername", "sshPassword", "payloadHost", "tlsEnabled",
         "tlsServerName", "pinnedHostKeySha256", "remoteDnsHost",
         "connectTimeoutSeconds", "keepAliveIntervalSeconds", "mtu",
