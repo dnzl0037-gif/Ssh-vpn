@@ -383,10 +383,21 @@ class ProtectedSocketFactory(
         out.flush()
 
         val response = drainHttpHeaderBlock(socket.getInputStream(), maxBytes = 4096)
-        if (!response.contains(" 200") && !response.contains(" 101")) {
-            throw IOException("HTTP proxy rejected tunnel request.")
+        val statusLine = response.lineSequence().firstOrNull()?.trim().orEmpty()
+        val accepted = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(200|101)(?:\\s|$)", RegexOption.IGNORE_CASE)
+            .containsMatchIn(statusLine)
+        if (!accepted) {
+            val diagnostic = statusLine.ifBlank { "empty response (connection closed before HTTP status)" }
+            AppLogger.logProfileEvent(
+                LogSeverity.ERROR,
+                "Proxy",
+                isLocked,
+                "${config.host}:${config.port}",
+                "CONNECT rejected: $diagnostic"
+            )
+            throw IOException("HTTP proxy rejected tunnel request: $diagnostic")
         }
-        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel.")
+        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel ($statusLine).")
     }
 
     private fun sendBoundedPrelude(socket: Socket, template: String, host: String, port: Int) {
@@ -424,7 +435,7 @@ class ProtectedSocketFactory(
             val b = input.read()
             if (b == -1) break
             count++
-            if (sb.length < 128) sb.append(b.toChar())
+            if (sb.length < 512) sb.append(b.toChar())
             if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
                 break
             }
