@@ -57,16 +57,9 @@ class ProtectedSocketFactory(
         val configuredProxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }
         val useConfiguredProxy = method.usesProxy && configuredProxyHost != null
         val edgeMode = config.resolvedMode == ConnectionMode.EDGE_SSH
-        // OneSSH's successful Edge log reports the TLS connection destination as the
-        // configured SNI host (aedrjournal.org), not the profile's logical Edge server
-        // (1971design.ae). Keep the logical SSH destination separate; use SNI for the
-        // outer TCP/TLS endpoint when an explicit SNI is configured.
-        val configuredEdgeSni = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() }
-        val edgeEndpointHost = if (edgeMode) {
-            configuredEdgeSni ?: config.host.trim().ifEmpty { host.trim() }
-        } else {
-            config.host.trim().ifEmpty { host.trim() }
-        }
+        // The Edge TCP endpoint is independent of TLS SNI and the HTTP Host header.
+        // Always connect to the configured Edge server; apply SNI only in the TLS handshake.
+        val edgeEndpointHost = config.host.trim().ifEmpty { host.trim() }
         val edgeEndpointPort = config.port.takeIf { it in 1..65535 } ?: port
         val connectHost = if (useConfiguredProxy) configuredProxyHost!! else if (edgeMode) edgeEndpointHost else host.trim()
         val connectPort = if (useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
