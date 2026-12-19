@@ -25,6 +25,9 @@ data class SshProfileConfig(
     val remarks: String = "",
     val host: String = "",
     val port: Int = 22,
+    // Edge SSH separates the public TLS endpoint from the SSH service destination.
+    val sshHost: String? = null,
+    val sshPort: Int = 22,
     val sshUsername: String = "",
     val sshPassword: String = "",
     val payloadHost: String? = null,
