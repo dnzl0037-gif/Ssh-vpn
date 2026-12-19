@@ -52,16 +52,14 @@ class ProtectedSocketFactory(
     override fun createSocket(host: String, port: Int): Socket {
         val timeoutMs = config.connectTimeoutSeconds * 1000
         val method = resolveEffectiveMethod()
-        val connectHost = if (method.usesProxy && !config.proxyHost.isNullOrBlank()) {
-            config.proxyHost.trim()
-        } else {
-            host.trim()
-        }
-        val connectPort = if (method.usesProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
-            config.proxyPort
-        } else {
-            port
-        }
+        // Proxy host and port are one endpoint. A stale proxyPort must never
+        // override the Edge server port when proxyHost is empty.
+        val configuredProxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }
+        val useConfiguredProxy = method.usesProxy && configuredProxyHost != null
+        val connectHost = if (useConfiguredProxy) configuredProxyHost!! else host.trim()
+        val connectPort = if (
+            useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535
+        ) config.proxyPort else port
 
         val (wsHost, embeddedPath) = resolveWsHostAndPath(config, connectHost)
         val sniHost = resolveSniHost(config, connectHost, wsHost)
