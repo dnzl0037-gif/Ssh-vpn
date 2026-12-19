@@ -1,0 +1,295 @@
+package com.example.tunnel
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+/**
+ * Minimal, genuine RFC 6455 client WebSocket adapter wrapping an already-connected
+ * TCP or TLS [Socket] so JSch can run SSH directly inside binary WebSocket frames.
+ *
+ * - Sends HTTP/1.1 Upgrade request with configurable `path` and `Host` header (allows
+ *   distinct CDN Host header vs. TLS SNI).
+ * - Validates `101` status and exact `Sec-WebSocket-Accept` digest.
+ * - Masks all client-to-server frames (per RFC 6455 §5.3).
+ * - Auto-responds to server Ping frames with masked Pong frames.
+ */
+class WebSocketTunnelSocket(
+    private val underlying: Socket,
+    private val bufferedIn: BufferedInputStream
+) : Socket() {
+
+    private val writeLock = Any()
+    private val random = SecureRandom()
+    private val rawOut: OutputStream = underlying.getOutputStream()
+
+    private val wsInputStream = object : InputStream() {
+        private var currentPayload = ByteArray(0)
+        private var offset = 0
+        private var closed = false
+
+        override fun read(): Int {
+            val single = ByteArray(1)
+            val n = read(single, 0, 1)
+            return if (n == -1) -1 else single[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (offset >= currentPayload.size) {
+                if (closed) return -1
+                val frame = readNextDataFrame() ?: run {
+                    closed = true
+                    return -1
+                }
+                currentPayload = frame
+                offset = 0
+            }
+            val toCopy = minOf(len, currentPayload.size - offset)
+            System.arraycopy(currentPayload, offset, b, off, toCopy)
+            offset += toCopy
+            return toCopy
+        }
+
+        override fun close() {
+            closed = true
+            this@WebSocketTunnelSocket.close()
+        }
+
+        private fun readNextDataFrame(): ByteArray? {
+            val assembled = ByteArrayOutputStream()
+            while (true) {
+                val h0 = bufferedIn.read()
+                if (h0 == -1) return if (assembled.size() > 0) assembled.toByteArray() else null
+                val h1 = bufferedIn.read()
+                if (h1 == -1) return null
+
+                val fin = (h0 and 0x80) != 0
+                val opcode = h0 and 0x0F
+                val masked = (h1 and 0x80) != 0
+                var length = (h1 and 0x7F).toLong()
+
+                when (length) {
+                    126L -> {
+                        val b0 = readByteRequired()
+                        val b1 = readByteRequired()
+                        length = ((b0 shl 8) or b1).toLong()
+                    }
+                    127L -> {
+                        var v = 0L
+                        repeat(8) { v = (v shl 8) or readByteRequired().toLong() }
+                        length = v
+                    }
+                }
+                if (length < 0 || length > MAX_FRAME_BYTES) {
+                    throw IOException("WebSocket frame exceeds maximum safe size.")
+                }
+
+                val maskKey = if (masked) readFully(4) else null
+                val payload = readFully(length.toInt())
+                if (maskKey != null) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                    }
+                }
+
+                when (opcode) {
+                    0x08 -> { // Close
+                        return if (assembled.size() > 0) assembled.toByteArray() else null
+                    }
+                    0x09 -> { // Ping -> reply with Pong
+                        sendFrame(0x0A, payload)
+                    }
+                    0x0A -> { // Pong -> ignore
+                    }
+                    0x00, 0x01, 0x02 -> { // Continuation / Text / Binary
+                        assembled.write(payload)
+                        if (fin && assembled.size() > 0) {
+                            return assembled.toByteArray()
+                        }
+                    }
+                    else -> {
+                        // Ignore unknown control/reserved opcodes
+                    }
+                }
+            }
+        }
+
+        private fun readByteRequired(): Int {
+            val v = bufferedIn.read()
+            if (v == -1) throw EOFException("Unexpected EOF inside WebSocket frame.")
+            return v
+        }
+
+        private fun readFully(count: Int): ByteArray {
+            val buf = ByteArray(count)
+            var pos = 0
+            while (pos < count) {
+                val n = bufferedIn.read(buf, pos, count - pos)
+                if (n == -1) throw EOFException("Unexpected EOF reading WebSocket payload.")
+                pos += n
+            }
+            return buf
+        }
+    }
+
+    private val wsOutputStream = object : OutputStream() {
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            var pos = off
+            var remaining = len
+            while (remaining > 0) {
+                val chunk = minOf(remaining, MAX_OUT_CHUNK_BYTES)
+                val slice = b.copyOfRange(pos, pos + chunk)
+                sendFrame(0x02, slice) // Binary frame
+                pos += chunk
+                remaining -= chunk
+            }
+        }
+
+        override fun flush() {
+            synchronized(writeLock) { rawOut.flush() }
+        }
+
+        override fun close() {
+            runCatching { sendFrame(0x08, ByteArray(0)) }
+            this@WebSocketTunnelSocket.close()
+        }
+    }
+
+    private fun sendFrame(opcode: Int, payload: ByteArray) {
+        val mask = ByteArray(4).also { random.nextBytes(it) }
+        val len = payload.size
+        val header = when {
+            len <= 125 -> byteArrayOf((0x80 or opcode).toByte(), (0x80 or len).toByte())
+            len <= 65535 -> byteArrayOf(
+                (0x80 or opcode).toByte(),
+                (0x80 or 126).toByte(),
+                ((len ushr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte()
+            )
+            else -> {
+                val l = len.toLong()
+                byteArrayOf(
+                    (0x80 or opcode).toByte(),
+                    (0x80 or 127).toByte(),
+                    ((l ushr 56) and 0xFF).toByte(),
+                    ((l ushr 48) and 0xFF).toByte(),
+                    ((l ushr 40) and 0xFF).toByte(),
+                    ((l ushr 32) and 0xFF).toByte(),
+                    ((l ushr 24) and 0xFF).toByte(),
+                    ((l ushr 16) and 0xFF).toByte(),
+                    ((l ushr 8) and 0xFF).toByte(),
+                    (l and 0xFF).toByte()
+                )
+            }
+        }
+        val masked = ByteArray(len)
+        for (i in 0 until len) {
+            masked[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+        }
+        synchronized(writeLock) {
+            rawOut.write(header)
+            rawOut.write(mask)
+            rawOut.write(masked)
+            rawOut.flush()
+        }
+    }
+
+    override fun getInputStream(): InputStream = wsInputStream
+    override fun getOutputStream(): OutputStream = wsOutputStream
+    override fun isConnected(): Boolean = underlying.isConnected
+    override fun isClosed(): Boolean = underlying.isClosed
+    override fun setSoTimeout(timeout: Int) {
+        underlying.soTimeout = timeout
+    }
+    override fun close() {
+        runCatching { underlying.close() }
+    }
+
+    companion object {
+        private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val MAX_HEADER_BYTES = 8 * 1024
+        private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+        private const val MAX_OUT_CHUNK_BYTES = 32 * 1024
+
+        @Throws(IOException::class)
+        fun upgrade(
+            socket: Socket,
+            path: String,
+            hostHeader: String
+        ): WebSocketTunnelSocket {
+            val safePath = if (path.startsWith("/")) path else "/$path"
+            require(!safePath.any { it == '\r' || it == '\n' }) { "Invalid WebSocket path." }
+            require(!hostHeader.any { it == '\r' || it == '\n' }) { "Invalid Host header." }
+
+            val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val wsKey = Base64.getEncoder().encodeToString(keyBytes)
+            val expectedAccept = Base64.getEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-1")
+                    .digest((wsKey + WS_GUID).toByteArray(StandardCharsets.US_ASCII))
+            )
+
+            val req = buildString {
+                append("GET ").append(safePath).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader).append("\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+                append("\r\n")
+            }
+
+            val out = socket.getOutputStream()
+            out.write(req.toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+
+            val bufferedIn = BufferedInputStream(socket.getInputStream())
+            val headerBytes = ByteArrayOutputStream()
+            var prev3 = 0
+            var prev2 = 0
+            var prev1 = 0
+            while (headerBytes.size() < MAX_HEADER_BYTES) {
+                val b = bufferedIn.read()
+                if (b == -1) throw IOException("Server closed connection during WebSocket upgrade.")
+                headerBytes.write(b)
+                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                    break
+                }
+                prev3 = prev2
+                prev2 = prev1
+                prev1 = b
+            }
+
+            val headerText = headerBytes.toString(StandardCharsets.US_ASCII.name())
+            val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
+            val statusLine = lines.firstOrNull() ?: throw IOException("Empty WebSocket upgrade response.")
+            if (!statusLine.contains(" 101")) {
+                throw IOException("WebSocket upgrade rejected: $statusLine")
+            }
+
+            val acceptHeader = lines.drop(1)
+                .firstOrNull { it.startsWith("sec-websocket-accept:", ignoreCase = true) }
+                ?.substringAfter(':')
+                ?.trim()
+
+            if (acceptHeader != expectedAccept) {
+                throw IOException("WebSocket upgrade failed Sec-WebSocket-Accept verification.")
+            }
+
+            return WebSocketTunnelSocket(socket, bufferedIn)
+        }
+    }
+}

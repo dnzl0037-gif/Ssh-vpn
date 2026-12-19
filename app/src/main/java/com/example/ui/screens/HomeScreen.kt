@@ -107,6 +107,7 @@ fun HomeScreen(
     onMainButtonClick: () -> Unit,
     onRetryHealthCheck: () -> Unit,
     onOpenProfiles: () -> Unit,
+    onOpenConnectionModes: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -511,10 +512,23 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CapabilityBadge(
-                    label = selectedProfile?.protocolType?.displayName ?: snapshot.activeProtocolLabel,
-                    accent = MaterialTheme.colorScheme.primary
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .testTag("home_mode_badge")
+                        .clickable(onClick = onOpenConnectionModes)
+                ) {
+                    Text(
+                        text = selectedProfile?.modeBadgeLabel() ?: snapshot.activeProtocolLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        maxLines = 1
+                    )
+                }
                 CapabilityBadge(
                     label = "TCP Only",
                     accent = MaterialTheme.colorScheme.secondary

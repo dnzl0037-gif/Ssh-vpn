@@ -61,7 +61,7 @@ class ProfileRepository(
 
         val entity = EncryptedProfileEntity(
             id = id,
-            protocolWireType = if (cleanConfig.tlsEnabled) "ssh-tls" else cleanConfig.type,
+            protocolWireType = cleanConfig.connectionMode,
             isLocked = isLocked,
             isDeviceBound = isDeviceBound,
             expiresAtUtcEpochMs = expiresAtUtcEpochMs,
@@ -79,7 +79,7 @@ class ProfileRepository(
             createdAtEpochMs = entity.createdAtEpochMs,
             updatedAtEpochMs = entity.updatedAtEpochMs
         )
-        AppLogger.info("Storage", "Saved encrypted profile (${saved.protocolType.displayName}, locked=$isLocked).")
+        AppLogger.info("Storage", "Saved encrypted profile (${saved.modeBadgeLabel()}, locked=$isLocked).")
         Result.success(saved)
     }
 

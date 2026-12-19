@@ -110,4 +110,72 @@ class ProfileValidatorTest {
         )
         assertTrue(res is ValidationResult.Invalid)
     }
+
+    @Test
+    fun allowInsecureWithoutCertPinIsRejected() {
+        val res = ProfileValidator.validate(
+            SshProfileConfig(
+                host = "vpn.example.com",
+                port = 443,
+                sshUsername = "alice",
+                sshPassword = "pw",
+                tlsEnabled = true,
+                allowInsecureWithPin = true,
+                certPinSha256 = null
+            )
+        )
+        assertTrue(res is ValidationResult.Invalid)
+    }
+
+    @Test
+    fun allowInsecureWithValidSha256HexPinPasses() {
+        val pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val res = ProfileValidator.validate(
+            SshProfileConfig(
+                host = "edge.example.com",
+                port = 443,
+                sshUsername = "alice",
+                sshPassword = "pw",
+                tlsEnabled = true,
+                connectionMethod = "websocket-tls",
+                wsPath = "/ssh",
+                wsHostHeader = "backend.example.com",
+                tlsServerName = "sni.example.com",
+                certPinSha256 = pin,
+                allowInsecureWithPin = true
+            )
+        )
+        assertTrue(res is ValidationResult.Valid)
+    }
+
+    @Test
+    fun slowDnsDohRequiresHttpsUrl() {
+        val bad = ProfileValidator.validate(
+            SshProfileConfig(
+                connectionMode = "slowdns",
+                slowDnsConfig = com.example.config.SlowDnsConfig(
+                    engine = "ssh",
+                    resolverType = "doh",
+                    dnsResolver = "http://dns.google/dns-query",
+                    tunnelDomain = "t.example.com",
+                    serverPublicKey = "0123456789abcdef0123456789abcdef"
+                )
+            )
+        )
+        assertTrue(bad is ValidationResult.Invalid)
+
+        val good = ProfileValidator.validate(
+            SshProfileConfig(
+                connectionMode = "slowdns",
+                slowDnsConfig = com.example.config.SlowDnsConfig(
+                    engine = "ssh",
+                    resolverType = "doh",
+                    dnsResolver = "https://dns.google/dns-query",
+                    tunnelDomain = "t.example.com",
+                    serverPublicKey = "0123456789abcdef0123456789abcdef"
+                )
+            )
+        )
+        assertTrue(good is ValidationResult.Valid)
+    }
 }

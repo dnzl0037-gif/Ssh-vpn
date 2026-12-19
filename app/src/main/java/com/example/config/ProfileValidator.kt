@@ -17,7 +17,7 @@ sealed class ValidationResult<out T> {
 }
 
 object ProfileValidator {
-    const val MAX_CONFIG_JSON_BYTES = 16 * 1024
+    const val MAX_CONFIG_JSON_BYTES = 48 * 1024
     const val MAX_SAVED_PROFILES = 100
     const val MAX_HOST_LENGTH = 253
     const val MAX_REMARKS_LENGTH = 80
@@ -25,24 +25,32 @@ object ProfileValidator {
     const val MAX_PASSWORD_LENGTH = 512
     const val MAX_PAYLOAD_TEMPLATE_LENGTH = 1024
     const val MAX_PAYLOAD_EXPANDED_BYTES = 2048
+    const val MAX_RAW_CONFIG_CHARS = 32 * 1024
     const val MIN_MTU = 1280
     const val MAX_MTU = 1500
     const val MIN_TIMEOUT_SECONDS = 5
     const val MAX_TIMEOUT_SECONDS = 60
 
     private val allowedFields = setOf(
-        "schemaVersion", "type", "remarks", "host", "port",
+        "schemaVersion", "type", "connectionMode", "remarks", "host", "port",
         "sshUsername", "sshPassword", "payloadHost", "tlsEnabled",
         "tlsServerName", "pinnedHostKeySha256", "remoteDnsHost",
         "connectTimeoutSeconds", "keepAliveIntervalSeconds", "mtu",
-        "disallowedPackages"
+        "disallowedPackages",
+        // v2 SSH transport options
+        "connectionMethod", "proxyHost", "proxyPort", "wsPath", "wsHostHeader",
+        "tlsVersion", "alpn", "certPinSha256", "allowInsecureWithPin",
+        "separateSniHost", "customPayloadEnabled",
+        // v2 config-only mode payloads
+        "v2rayConfig", "slowDnsConfig", "eclipseConfig", "rawConfigText"
     )
 
     private val allowedTokens = setOf("[host]", "[port]", "[crlf]", "[lf]")
     private val tokenRegex = Regex("""\[[a-zA-Z0-9_]+]""")
     private val hostnameRegex = Regex("""^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$""")
     private val ipv4Regex = Regex("""^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$""")
-    private val sha256PinRegex = Regex("""^SHA256:[A-Za-z0-9+/=]{43,44}$""")
+    private val sshSha256PinRegex = Regex("""^SHA256:[A-Za-z0-9+/=]{43,44}$""")
+    private val certSha256HexRegex = Regex("""^([0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}$|^[0-9a-fA-F]{64}$""")
     private val packageNameRegex = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$""")
 
     private val moshi: Moshi = Moshi.Builder()
@@ -57,9 +65,9 @@ object ProfileValidator {
     }
 
     /**
-     * Parses and validates an SSH profile JSON string.
-     * Supports explicit migration from legacy schemaVersion 0 (missing schemaVersion field).
-     * Never echoes secret values (sshPassword, etc.) in error messages.
+     * Parses and validates a profile JSON string.
+     * Supports explicit migration from legacy schemaVersion 0 (missing) and 1 -> 2.
+     * Never echoes secret values in error messages.
      */
     fun parseAndValidateJson(rawJson: String): ValidationResult<SshProfileConfig> {
         val bytes = rawJson.toByteArray(StandardCharsets.UTF_8)
@@ -90,9 +98,8 @@ object ProfileValidator {
             )
         }
 
-        // Explicit legacy migration: accept missing schemaVersion as v0 -> v1
-        val migratedVersion = when (val v = rawMap["schemaVersion"]) {
-            null -> SshProfileConfig.CURRENT_SCHEMA_VERSION
+        val rawVersion = when (val v = rawMap["schemaVersion"]) {
+            null -> 0
             is Double -> v.toInt()
             is Int -> v
             else -> return ValidationResult.Invalid(
@@ -100,12 +107,12 @@ object ProfileValidator {
             )
         }
 
-        if (migratedVersion != SshProfileConfig.CURRENT_SCHEMA_VERSION) {
+        if (rawVersion !in 0..SshProfileConfig.CURRENT_SCHEMA_VERSION) {
             return ValidationResult.Invalid(
                 listOf(
                     ValidationIssue(
                         "$.schemaVersion",
-                        "Unsupported schema version $migratedVersion (expected ${SshProfileConfig.CURRENT_SCHEMA_VERSION})."
+                        "Unsupported schema version $rawVersion (expected 1 or ${SshProfileConfig.CURRENT_SCHEMA_VERSION})."
                     )
                 )
             )
@@ -115,7 +122,7 @@ object ProfileValidator {
             configAdapter.fromJson(rawJson)?.copy(schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION)
         } catch (e: Exception) {
             return ValidationResult.Invalid(
-                listOf(ValidationIssue("$", "Field types do not match SSH profile schema."))
+                listOf(ValidationIssue("$", "Field types do not match profile schema."))
             )
         } ?: return ValidationResult.Invalid(listOf(ValidationIssue("$", "Unable to parse profile JSON.")))
 
@@ -125,11 +132,17 @@ object ProfileValidator {
     fun validate(config: SshProfileConfig): ValidationResult<SshProfileConfig> {
         val issues = mutableListOf<ValidationIssue>()
 
-        if (config.schemaVersion != SshProfileConfig.CURRENT_SCHEMA_VERSION) {
+        if (config.schemaVersion !in 1..SshProfileConfig.CURRENT_SCHEMA_VERSION) {
             issues += ValidationIssue(
                 "$.schemaVersion",
                 "Unsupported schema version (expected ${SshProfileConfig.CURRENT_SCHEMA_VERSION})."
             )
+        }
+
+        val mode = ConnectionMode.fromWireType(config.connectionMode)
+        if (mode == null) {
+            issues += ValidationIssue("$.connectionMode", "Unsupported connection mode.")
+            return ValidationResult.Invalid(issues)
         }
 
         val protocol = ProtocolType.fromWireType(config.type)
@@ -144,10 +157,91 @@ object ProfileValidator {
             issues += ValidationIssue("$.remarks", "Must be $MAX_REMARKS_LENGTH characters or fewer.")
         }
 
+        // Common bounds
+        val dnsHost = config.remoteDnsHost.trim()
+        if (!isValidIpv4(dnsHost)) {
+            issues += ValidationIssue("$.remoteDnsHost", "Remote DNS server must be a valid IPv4 address.")
+        }
+        if (config.connectTimeoutSeconds !in MIN_TIMEOUT_SECONDS..MAX_TIMEOUT_SECONDS) {
+            issues += ValidationIssue(
+                "$.connectTimeoutSeconds",
+                "Must be between $MIN_TIMEOUT_SECONDS and $MAX_TIMEOUT_SECONDS seconds."
+            )
+        }
+        if (config.keepAliveIntervalSeconds !in 0..120) {
+            issues += ValidationIssue("$.keepAliveIntervalSeconds", "Must be between 0 and 120 seconds.")
+        }
+        if (config.mtu !in MIN_MTU..MAX_MTU) {
+            issues += ValidationIssue("$.mtu", "MTU must be between $MIN_MTU and $MAX_MTU bytes.")
+        }
+        config.disallowedPackages.forEachIndexed { idx, pkg ->
+            if (!packageNameRegex.matches(pkg.trim())) {
+                issues += ValidationIssue("$.disallowedPackages[$idx]", "Invalid Android package name.")
+            }
+        }
+
+        when (mode) {
+            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> validateSshFields(config, protocol, issues)
+            ConnectionMode.XRAY -> validateV2RayConfig(config.v2rayConfig, issues)
+            ConnectionMode.SLOW_DNS -> validateSlowDnsConfig(config, issues)
+            ConnectionMode.ECLIPSE -> validateEclipseConfig(config.eclipseConfig, issues)
+            ConnectionMode.OPENVPN, ConnectionMode.WIREGUARD, ConnectionMode.AMNEZIA_WG -> {
+                val raw = config.rawConfigText.orEmpty()
+                if (raw.isBlank()) {
+                    issues += ValidationIssue("$.rawConfigText", "Paste or import a ${mode.displayName} configuration file.")
+                } else if (raw.length > MAX_RAW_CONFIG_CHARS) {
+                    issues += ValidationIssue("$.rawConfigText", "Config exceeds maximum allowed size ($MAX_RAW_CONFIG_CHARS characters).")
+                }
+            }
+            else -> {
+                // Config-ready secondary modes (UDP Custom, QUICStorm, SSH over XHTTP, SSH Stripe, EtherNova)
+                val host = config.host.trim()
+                if (host.isEmpty() || !isValidEndpointHost(host)) {
+                    issues += ValidationIssue("$.host", "A valid server host or IPv4 address is required.")
+                }
+                if (config.port !in 1..65535) {
+                    issues += ValidationIssue("$.port", "Port must be between 1 and 65535.")
+                }
+            }
+        }
+
+        return if (issues.isEmpty()) {
+            val normalizedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
+            val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || normalizedMethod.usesTls
+            ValidationResult.Valid(
+                config.copy(
+                    schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
+                    connectionMode = mode.wireType,
+                    connectionMethod = normalizedMethod.wireType,
+                    host = config.host.trim(),
+                    sshUsername = config.sshUsername.trim(),
+                    remarks = config.remarks.trim(),
+                    tlsEnabled = effectiveTls,
+                    tlsServerName = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() },
+                    payloadHost = config.payloadHost?.takeIf { it.isNotEmpty() },
+                    pinnedHostKeySha256 = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() },
+                    proxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() },
+                    wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() },
+                    wsHostHeader = config.wsHostHeader?.trim()?.takeIf { it.isNotEmpty() },
+                    certPinSha256 = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() },
+                    remoteDnsHost = dnsHost,
+                    disallowedPackages = config.disallowedPackages.map { it.trim() }.distinct()
+                )
+            )
+        } else {
+            ValidationResult.Invalid(issues)
+        }
+    }
+
+    private fun validateSshFields(
+        config: SshProfileConfig,
+        protocol: ProtocolType?,
+        issues: MutableList<ValidationIssue>
+    ) {
         val host = config.host.trim()
         if (host.isEmpty()) {
             issues += ValidationIssue("$.host", "Server host or IPv4 address is required.")
-        } else if (host.length > MAX_HOST_LENGTH || (!isValidIpv4(host) && !isValidHostname(host))) {
+        } else if (!isValidEndpointHost(host)) {
             issues += ValidationIssue("$.host", "Must be a valid hostname or IPv4 address.")
         }
 
@@ -160,7 +254,7 @@ object ProfileValidator {
             issues += ValidationIssue("$.sshUsername", "SSH username is required.")
         } else if (username.length > MAX_USERNAME_LENGTH) {
             issues += ValidationIssue("$.sshUsername", "Must be $MAX_USERNAME_LENGTH characters or fewer.")
-        } else if (username.any { it == '\n' || it == '\r' || it == '\u0000' }) {
+        } else if (hasControlChars(username)) {
             issues += ValidationIssue("$.sshUsername", "Contains invalid control characters.")
         }
 
@@ -170,7 +264,8 @@ object ProfileValidator {
             issues += ValidationIssue("$.sshPassword", "Password exceeds maximum allowed length ($MAX_PASSWORD_LENGTH).")
         }
 
-        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS
+        val method = SshConnectionMethod.fromWireType(config.connectionMethod)
+        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || method.usesTls
         val sni = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() }
         if (!effectiveTls && sni != null) {
             issues += ValidationIssue(
@@ -178,8 +273,43 @@ object ProfileValidator {
                 "TLS server name (SNI) cannot be set when TLS mode is disabled."
             )
         }
-        if (sni != null && (sni.length > MAX_HOST_LENGTH || (!isValidHostname(sni) && !isValidIpv4(sni)))) {
+        if (sni != null && !isValidEndpointHost(sni)) {
             issues += ValidationIssue("$.tlsServerName", "Must be a valid DNS hostname or IPv4 address.")
+        }
+
+        if (method.usesProxy) {
+            val pHost = config.proxyHost?.trim().orEmpty()
+            if (pHost.isNotEmpty() && !isValidEndpointHost(pHost)) {
+                issues += ValidationIssue("$.proxyHost", "Proxy host must be a valid hostname or IPv4 address.")
+            }
+            val pPort = config.proxyPort
+            if (pPort != null && pPort !in 1..65535) {
+                issues += ValidationIssue("$.proxyPort", "Proxy port must be between 1 and 65535.")
+            }
+        }
+
+        val wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (wsPath != null && (!wsPath.startsWith("/") || hasControlChars(wsPath) || wsPath.contains(' '))) {
+            issues += ValidationIssue("$.wsPath", "WebSocket path must start with '/' and contain no spaces or control characters.")
+        }
+
+        val wsHost = config.wsHostHeader?.trim()?.takeIf { it.isNotEmpty() }
+        if (wsHost != null && (wsHost.length > MAX_HOST_LENGTH || hasControlChars(wsHost) || wsHost.contains(' '))) {
+            issues += ValidationIssue("$.wsHostHeader", "Host header contains invalid characters.")
+        }
+
+        val certPin = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() }
+        if (certPin != null && !isValidCertSha256Pin(certPin)) {
+            issues += ValidationIssue(
+                "$.certPinSha256",
+                "Certificate pin must be SHA-256 hex (64 chars or colon-separated) or SHA256:<base64>."
+            )
+        }
+        if (config.allowInsecureWithPin && certPin == null) {
+            issues += ValidationIssue(
+                "$.allowInsecureWithPin",
+                "Self-signed / insecure cert bypass requires a verified certificate SHA-256 pin."
+            )
         }
 
         val payload = config.payloadHost
@@ -187,56 +317,106 @@ object ProfileValidator {
             validatePayloadTemplate(payload, host.ifEmpty { "example.com" }, config.port, issues)
         }
 
-        val pin = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() }
-        if (pin != null && !sha256PinRegex.matches(pin)) {
+        val hostKeyPin = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() }
+        if (hostKeyPin != null && !sshSha256PinRegex.matches(hostKeyPin)) {
             issues += ValidationIssue(
                 "$.pinnedHostKeySha256",
                 "Must match OpenSSH fingerprint format SHA256:<base64>."
             )
         }
+    }
 
-        val dnsHost = config.remoteDnsHost.trim()
-        if (!isValidIpv4(dnsHost)) {
-            issues += ValidationIssue("$.remoteDnsHost", "Remote DNS server must be a valid IPv4 address.")
+    private fun validateV2RayConfig(v: V2RayConfig?, issues: MutableList<ValidationIssue>) {
+        if (v == null) {
+            issues += ValidationIssue("$.v2rayConfig", "Xray / V2Ray configuration is required.")
+            return
         }
-
-        if (config.connectTimeoutSeconds !in MIN_TIMEOUT_SECONDS..MAX_TIMEOUT_SECONDS) {
+        val addr = v.address.trim()
+        if (addr.isEmpty() || !isValidEndpointHost(addr)) {
+            issues += ValidationIssue("$.v2rayConfig.address", "Valid server address is required.")
+        }
+        if (v.port !in 1..65535) {
+            issues += ValidationIssue("$.v2rayConfig.port", "Port must be between 1 and 65535.")
+        }
+        if (v.userId.isBlank()) {
+            issues += ValidationIssue("$.v2rayConfig.userId", "User ID / password is required.")
+        } else if (hasControlChars(v.userId)) {
+            issues += ValidationIssue("$.v2rayConfig.userId", "Contains invalid control characters.")
+        }
+        if (v.sni.isNotBlank() && !isValidEndpointHost(v.sni.trim())) {
+            issues += ValidationIssue("$.v2rayConfig.sni", "SNI must be a valid hostname or IPv4 address.")
+        }
+        val pin = v.certPinSha256.trim()
+        if (pin.isNotEmpty() && !isValidCertSha256Pin(pin)) {
             issues += ValidationIssue(
-                "$.connectTimeoutSeconds",
-                "Must be between $MIN_TIMEOUT_SECONDS and $MAX_TIMEOUT_SECONDS seconds."
+                "$.v2rayConfig.certPinSha256",
+                "Certificate pin must be SHA-256 hex or SHA256:<base64>."
             )
         }
-
-        if (config.keepAliveIntervalSeconds !in 0..120) {
-            issues += ValidationIssue("$.keepAliveIntervalSeconds", "Must be between 0 and 120 seconds.")
+        if (v.allowInsecureWithPin && pin.isEmpty()) {
+            issues += ValidationIssue(
+                "$.v2rayConfig.allowInsecureWithPin",
+                "Allow insecure certificate requires an independently verified SHA-256 pin."
+            )
         }
-
-        if (config.mtu !in MIN_MTU..MAX_MTU) {
-            issues += ValidationIssue("$.mtu", "MTU must be between $MIN_MTU and $MAX_MTU bytes.")
+        if (v.customPayloadEnabled && v.customPayloadTemplate.isNotBlank()) {
+            validatePayloadTemplate(v.customPayloadTemplate, addr.ifEmpty { "example.com" }, v.port, issues)
         }
+    }
 
-        config.disallowedPackages.forEachIndexed { idx, pkg ->
-            if (!packageNameRegex.matches(pkg.trim())) {
-                issues += ValidationIssue("$.disallowedPackages[$idx]", "Invalid Android package name.")
+    private fun validateSlowDnsConfig(config: SshProfileConfig, issues: MutableList<ValidationIssue>) {
+        val s = config.slowDnsConfig
+        if (s == null) {
+            issues += ValidationIssue("$.slowDnsConfig", "SlowDNS configuration is required.")
+            return
+        }
+        val resolver = s.dnsResolver.trim()
+        when (SlowDnsResolverType.fromWireType(s.resolverType)) {
+            SlowDnsResolverType.UDP -> {
+                if (!isValidIpv4(resolver)) {
+                    issues += ValidationIssue("$.slowDnsConfig.dnsResolver", "Enter a valid IPv4 DNS resolver address.")
+                }
+            }
+            SlowDnsResolverType.DOT -> {
+                if (resolver.isEmpty() || !isValidEndpointHost(resolver)) {
+                    issues += ValidationIssue("$.slowDnsConfig.dnsResolver", "Enter a valid DoT hostname or IPv4 address.")
+                }
+            }
+            SlowDnsResolverType.DOH -> {
+                if (!resolver.startsWith("https://", ignoreCase = true) || hasControlChars(resolver) || resolver.contains(' ')) {
+                    issues += ValidationIssue("$.slowDnsConfig.dnsResolver", "DoH resolver must be a full https:// URL.")
+                }
             }
         }
+        val domain = s.tunnelDomain.trim()
+        if (domain.isEmpty() || !isValidHostname(domain)) {
+            issues += ValidationIssue("$.slowDnsConfig.tunnelDomain", "Valid tunnel domain is required.")
+        }
+        if (s.serverPublicKey.trim().length < 16 || hasControlChars(s.serverPublicKey)) {
+            issues += ValidationIssue("$.slowDnsConfig.serverPublicKey", "Enter the server's public key.")
+        }
+    }
 
-        return if (issues.isEmpty()) {
-            ValidationResult.Valid(
-                config.copy(
-                    host = host,
-                    sshUsername = username,
-                    remarks = config.remarks.trim(),
-                    tlsEnabled = effectiveTls,
-                    tlsServerName = sni,
-                    payloadHost = payload?.takeIf { it.isNotEmpty() },
-                    pinnedHostKeySha256 = pin,
-                    remoteDnsHost = dnsHost,
-                    disallowedPackages = config.disallowedPackages.map { it.trim() }.distinct()
-                )
-            )
-        } else {
-            ValidationResult.Invalid(issues)
+    private fun validateEclipseConfig(e: EclipseConfig?, issues: MutableList<ValidationIssue>) {
+        if (e == null) {
+            issues += ValidationIssue("$.eclipseConfig", "ECLIPSE configuration is required.")
+            return
+        }
+        val addr = e.address.trim()
+        if (addr.isEmpty() || !isValidEndpointHost(addr)) {
+            issues += ValidationIssue("$.eclipseConfig.address", "Valid server address is required.")
+        }
+        if (e.port !in 1..65535) {
+            issues += ValidationIssue("$.eclipseConfig.port", "Port must be between 1 and 65535.")
+        }
+        if (e.passphrase.isEmpty()) {
+            issues += ValidationIssue("$.eclipseConfig.passphrase", "Passphrase is required.")
+        }
+        if (e.sni.isNotBlank() && !isValidEndpointHost(e.sni.trim())) {
+            issues += ValidationIssue("$.eclipseConfig.sni", "SNI must be a valid hostname or IPv4 address.")
+        }
+        if (e.certPinSha256.isNotBlank() && !isValidCertSha256Pin(e.certPinSha256.trim())) {
+            issues += ValidationIssue("$.eclipseConfig.certPinSha256", "Certificate pin must be SHA-256 hex or SHA256:<base64>.")
         }
     }
 
@@ -307,5 +487,13 @@ object ProfileValidator {
 
     fun isValidIpv4(value: String): Boolean = ipv4Regex.matches(value)
 
-    fun isValidHostname(value: String): Boolean = hostnameRegex.matches(value)
+    fun isValidHostname(value: String): Boolean = value.length <= MAX_HOST_LENGTH && hostnameRegex.matches(value)
+
+    fun isValidEndpointHost(value: String): Boolean = isValidIpv4(value) || isValidHostname(value)
+
+    fun isValidCertSha256Pin(value: String): Boolean =
+        sshSha256PinRegex.matches(value) || certSha256HexRegex.matches(value)
+
+    private fun hasControlChars(value: String): Boolean =
+        value.any { it == '\n' || it == '\r' || it == '\u0000' }
 }

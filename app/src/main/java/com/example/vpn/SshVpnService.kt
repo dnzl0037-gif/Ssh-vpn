@@ -162,13 +162,21 @@ class SshVpnService : VpnService() {
                     throw IOException("This configuration expired on the device clock and cannot connect.")
                 }
 
+                val mode = profile.connectionMode
+                if (!mode.isEngineImplemented) {
+                    val hint = mode.requiredCoreHint ?: "the required native transport core"
+                    throw IOException(
+                        "${mode.displayName} configuration is saved and encrypted, but $hint is not bundled in this build."
+                    )
+                }
+
                 val settings = app.settingsStore.current()
                 val label = profile.displayTitle()
-                val protocolLabel = profile.protocolType.displayName
+                val protocolLabel = profile.modeBadgeLabel()
 
                 app.vpnController.updateSnapshot {
                     it.copy(
-                        state = VpnState.Connecting("Connecting SSH transport"),
+                        state = VpnState.Connecting("Connecting $protocolLabel transport"),
                         activeProfileId = profile.id,
                         activeProfileLabel = label,
                         activeProtocolLabel = protocolLabel,

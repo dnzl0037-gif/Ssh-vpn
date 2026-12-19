@@ -24,15 +24,19 @@ Production-oriented Android `VpnService` client for authorized SSH TCP tunneling
 
 | Protocol | TCP | UDP | IPv4 | IPv6 | DNS | Status |
 |---|---|---|---|---|---|---|
-| SSH TCP (`direct-tcpip`) | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented |
-| SSH over TLS | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented (opt-in) |
-| SSH + HTTP Prelude | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented (opt-in) |
-| VMess / VLESS / Trojan / Shadowsocks | Not bundled | Not bundled | Not bundled | Not bundled | Not bundled | Deferred |
+| SSH Direct / HTTP Proxy / TLS Proxy | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented |
+| SSH over TLS (stunnel) + Cert Pin | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented |
+| SSH over WebSocket & Edge SSH (WS/TLS) | Supported | Unsupported | Supported | Blocked (`::/0` leak guard) | DNS-over-TCP (port 53) | Implemented |
+| Xray (VLESS / VMess / Trojan / Shadowsocks) | Config only | Config only | Config only | Config only | Config only | Core not bundled |
+| OpenVPN / WireGuard / AmneziaWG | Config only | Config only | Config only | Config only | Config only | Core not bundled |
+| SlowDNS / ECLIPSE / UDP Custom / QUICStorm / XHTTP / Stripe / EtherNova | Config only | Config only | Config only | Config only | Config only | Core not bundled |
 
 ## Optional Transport Modes
 
-- **HTTP Prelude (`payloadHost`)**: Only sent when explicitly configured. Allowed template tokens: `[host]`, `[port]`, `[crlf]`, `[lf]`. Requires a compatible HTTP proxy/upgrade server path in front of the SSH daemon; it does not turn a standard SSH daemon into an HTTP proxy.
-- **SSH over TLS (`tlsEnabled`)**: Requires a server endpoint that terminates TLS and forwards raw SSH. Uses Android's default trust store with hostname verification enabled (`HTTPS` endpoint identification). Never uses a trust-all manager. `tlsServerName` (SNI) is a TLS routing name and does not guarantee anonymity.
+- **HTTP / TLS Proxy (`http-proxy`, `tls-proxy`)**: Connects to an optional proxy host/port using `HTTP CONNECT` or a bounded custom prelude template (`[host]`, `[port]`, `[crlf]`, `[lf]`).
+- **TLS (stunnel) & Certificate Pinning (`tls-stunnel`)**: Strict platform TLS verification with selectable TLS version (`Both`, `TLS 1.2`, `TLS 1.3`), ALPN (`Default`, `h2`, `http/1.1`, `h2, http/1.1`), SNI routing name, and optional SHA-256 certificate pinning. Self-signed certificates are rejected unless an independently verified SHA-256 pin matches.
+- **WebSocket & Edge SSH (`websocket`, `websocket-tls`, `edge-ssh`)**: RFC 6455 binary WebSocket client framing SSH over protected TCP/TLS sockets with distinct SNI and HTTP `Host` headers plus custom paths. Raw IP spoofing (fake TTL) is not supported on non-root Android sockets and is omitted.
+- **Multi-Protocol Share-Link Parser**: Imports `vless://`, `vmess://`, `trojan://`, and `ss://` URIs into Keystore-encrypted Xray profiles. Non-SSH modes stay clearly marked **Config Ready** until their native transport cores are bundled and audited.
 
 ## Security Model & Honest Limitations
 

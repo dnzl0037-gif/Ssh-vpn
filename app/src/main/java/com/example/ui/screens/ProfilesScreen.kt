@@ -87,8 +87,8 @@ fun ProfilesScreen(
     pendingImportText: String?,
     onSelect: (String) -> Unit,
     onConnectProfile: (String) -> Unit,
-    onSaveForm: (String?, SshProfileConfig, Boolean, Long?, () -> Unit) -> Unit,
-    onSaveJson: (String?, String, Boolean, Long?, () -> Unit) -> Unit,
+    onOpenModePicker: () -> Unit,
+    onEditProfile: (StoredProfile) -> Unit,
     onDuplicate: (String) -> Unit,
     onDelete: (String) -> Unit,
     onExport: (String, String, Boolean, Boolean, Long?) -> Unit,
@@ -99,8 +99,6 @@ fun ProfilesScreen(
     modifier: Modifier = Modifier
 ) {
     val vpnColors = LocalVpnColors.current
-    var editorTarget by remember { mutableStateOf<StoredProfile?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
     var showImport by remember(pendingImportText) { mutableStateOf(pendingImportText != null) }
     var exportTarget by remember { mutableStateOf<StoredProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<StoredProfile?>(null) }
@@ -118,7 +116,7 @@ fun ProfilesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Profiles",
                             style = MaterialTheme.typography.headlineMedium,
@@ -127,16 +125,27 @@ fun ProfilesScreen(
                         Text(
                             text = "Encrypted at rest via Android Keystore (AES-256-GCM)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    OutlinedButton(
-                        onClick = { showImport = true },
-                        modifier = Modifier.testTag("import_profile_button")
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import")
+                    Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenModePicker,
+                            modifier = Modifier.testTag("open_modes_button")
+                        ) {
+                            Text("Modes")
+                        }
+                        OutlinedButton(
+                            onClick = { showImport = true },
+                            modifier = Modifier.testTag("import_profile_button")
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import")
+                        }
                     }
                 }
 
@@ -161,24 +170,21 @@ fun ProfilesScreen(
                                 modifier = Modifier.size(44.dp)
                             )
                             Spacer(Modifier.height(12.dp))
-                            Text("No SSH profiles yet", style = MaterialTheme.typography.titleMedium)
+                            Text("No profiles yet", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Add an authorized SSH server or import an encrypted .sshvpn bundle to get started.",
+                                text = "Choose a connection mode (SSH, Edge SSH, Xray, SlowDNS, ECLIPSE, WireGuard, OpenVPN) or import an encrypted bundle.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(16.dp))
                             Button(
-                                onClick = {
-                                    editorTarget = null
-                                    showEditor = true
-                                },
+                                onClick = onOpenModePicker,
                                 modifier = Modifier.testTag("empty_add_profile_button")
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Add SSH Profile")
+                                Text("Add Profile")
                             }
                         }
                     }
@@ -200,10 +206,7 @@ fun ProfilesScreen(
                                     onSelect(profile.id)
                                     onConnectProfile(profile.id)
                                 },
-                                onEdit = {
-                                    editorTarget = profile
-                                    showEditor = true
-                                },
+                                onEdit = { onEditProfile(profile) },
                                 onDuplicate = { onDuplicate(profile.id) },
                                 onExport = { exportTarget = profile },
                                 onDelete = { deleteTarget = profile }
@@ -216,10 +219,7 @@ fun ProfilesScreen(
         }
 
         FloatingActionButton(
-            onClick = {
-                editorTarget = null
-                showEditor = true
-            },
+            onClick = onOpenModePicker,
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
@@ -227,21 +227,8 @@ fun ProfilesScreen(
                 .padding(16.dp)
                 .testTag("add_profile_fab")
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add SSH profile")
+            Icon(Icons.Rounded.Add, contentDescription = "Choose connection mode and add profile")
         }
-    }
-
-    if (showEditor) {
-        ProfileEditorDialog(
-            initial = editorTarget,
-            onDismiss = { showEditor = false },
-            onSaveForm = { cfg, locked, expiry ->
-                onSaveForm(editorTarget?.id, cfg, locked, expiry) { showEditor = false }
-            },
-            onSaveJson = { raw, locked, expiry ->
-                onSaveJson(editorTarget?.id, raw, locked, expiry) { showEditor = false }
-            }
-        )
     }
 
     if (showImport) {
@@ -320,17 +307,18 @@ private fun ProfileCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val accent = modeAccentColor(profile.connectionMode)
                 Box(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (profile.isLocked) Icons.Rounded.Lock else Icons.Rounded.SettingsEthernet,
+                        imageVector = if (profile.isLocked) Icons.Rounded.Lock else modeIcon(profile.connectionMode),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = accent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -364,21 +352,23 @@ private fun ProfileCard(
                 }
             }
 
-            if (profile.isLocked || profile.isDeviceBound || profile.expiresAtUtcEpochMs != null) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (profile.isLocked) {
-                        SmallTag("LOCKED", MaterialTheme.colorScheme.primary)
-                    }
-                    if (profile.isDeviceBound) {
-                        SmallTag("DEVICE-BOUND", MaterialTheme.colorScheme.secondary)
-                    }
-                    profile.expiresAtUtcEpochMs?.let { exp ->
-                        SmallTag(
-                            text = if (isExpired) "EXPIRED" else "EXP ${FormatUtils.formatDateTime(exp)}",
-                            color = if (isExpired) expiredColor else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallTag(
+                    text = if (profile.connectionMode.isEngineImplemented) "LIVE" else "CONFIG ONLY",
+                    color = if (profile.connectionMode.isEngineImplemented) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (profile.isLocked) {
+                    SmallTag("LOCKED", MaterialTheme.colorScheme.primary)
+                }
+                if (profile.isDeviceBound) {
+                    SmallTag("DEVICE-BOUND", MaterialTheme.colorScheme.secondary)
+                }
+                profile.expiresAtUtcEpochMs?.let { exp ->
+                    SmallTag(
+                        text = if (isExpired) "EXPIRED" else "EXP ${FormatUtils.formatDateTime(exp)}",
+                        color = if (isExpired) expiredColor else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -435,265 +425,6 @@ private fun SmallTag(text: String, color: androidx.compose.ui.graphics.Color) {
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
-}
-
-@Composable
-private fun ProfileEditorDialog(
-    initial: StoredProfile?,
-    onDismiss: () -> Unit,
-    onSaveForm: (SshProfileConfig, Boolean, Long?) -> Unit,
-    onSaveJson: (String, Boolean, Long?) -> Unit
-) {
-    // Deterrent screenshot protection while sensitive credentials are visible
-    val context = LocalContext.current
-    DisposableEffect(Unit) {
-        val window = (context as? Activity)?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-    }
-
-    var jsonMode by remember { mutableStateOf(false) }
-    var remarks by remember { mutableStateOf(initial?.config?.remarks.orEmpty()) }
-    var host by remember { mutableStateOf(initial?.config?.host.orEmpty()) }
-    var port by remember { mutableStateOf((initial?.config?.port ?: 22).toString()) }
-    var username by remember { mutableStateOf(initial?.config?.sshUsername.orEmpty()) }
-    var password by remember { mutableStateOf(initial?.config?.sshPassword.orEmpty()) }
-    var tlsEnabled by remember { mutableStateOf(initial?.config?.tlsEnabled ?: false) }
-    var sniHost by remember { mutableStateOf(initial?.config?.tlsServerName.orEmpty()) }
-    var payloadHost by remember { mutableStateOf(initial?.config?.payloadHost.orEmpty()) }
-    var hostKeyPin by remember { mutableStateOf(initial?.config?.pinnedHostKeySha256.orEmpty()) }
-    var remoteDns by remember { mutableStateOf(initial?.config?.remoteDnsHost ?: "1.1.1.1") }
-    var mtuText by remember { mutableStateOf((initial?.config?.mtu ?: 1400).toString()) }
-    var rawJson by remember {
-        mutableStateOf(ProfileValidator.toJson(initial?.config ?: SshProfileConfig()))
-    }
-    var lockOnSave by remember { mutableStateOf(initial?.isLocked ?: false) }
-    var validationErrors by remember { mutableStateOf<List<String>>(emptyList()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add SSH Profile" else "Edit SSH Profile") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !jsonMode,
-                        onClick = { jsonMode = false },
-                        label = { Text("Form") }
-                    )
-                    FilterChip(
-                        selected = jsonMode,
-                        onClick = {
-                            val built = SshProfileConfig(
-                                type = if (tlsEnabled) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,
-                                remarks = remarks,
-                                host = host,
-                                port = port.toIntOrNull() ?: 22,
-                                sshUsername = username,
-                                sshPassword = password,
-                                payloadHost = payloadHost.takeIf { it.isNotBlank() },
-                                tlsEnabled = tlsEnabled,
-                                tlsServerName = sniHost.takeIf { it.isNotBlank() },
-                                pinnedHostKeySha256 = hostKeyPin.takeIf { it.isNotBlank() },
-                                remoteDnsHost = remoteDns,
-                                mtu = mtuText.toIntOrNull() ?: 1400
-                            )
-                            rawJson = ProfileValidator.toJson(built)
-                            jsonMode = true
-                        },
-                        label = { Text("JSON") }
-                    )
-                }
-
-                if (jsonMode) {
-                    OutlinedTextField(
-                        value = rawJson,
-                        onValueChange = { rawJson = it },
-                        label = { Text("SSH Profile JSON (schemaVersion: 1)") },
-                        textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        minLines = 10,
-                        maxLines = 14,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = remarks,
-                        onValueChange = { remarks = it },
-                        label = { Text("Remarks / Label") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("Host / IPv4 *") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(2f)
-                                .testTag("profile_host_input")
-                        )
-                        OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                            label = { Text("Port *") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("SSH Username *") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_username_input")
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("SSH Password *") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_password_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("SSH over TLS (opt-in)", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Requires a server endpoint that terminates TLS before SSH.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = tlsEnabled, onCheckedChange = { tlsEnabled = it })
-                    }
-                    if (tlsEnabled) {
-                        OutlinedTextField(
-                            value = sniHost,
-                            onValueChange = { sniHost = it },
-                            label = { Text("TLS Server Name / SNI (optional)") },
-                            supportingText = { Text("Routing name only; certificate validation stays ON.") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    OutlinedTextField(
-                        value = payloadHost,
-                        onValueChange = { payloadHost = it },
-                        label = { Text("HTTP Prelude Template (optional)") },
-                        supportingText = { Text("Tokens: [host] [port] [crlf] [lf]. Requires proxy path.") },
-                        singleLine = false,
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = hostKeyPin,
-                        onValueChange = { hostKeyPin = it },
-                        label = { Text("Host Key SHA-256 Pin (optional)") },
-                        placeholder = { Text("SHA256:...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = remoteDns,
-                            onValueChange = { remoteDns = it },
-                            label = { Text("Remote DNS") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1.4f)
-                        )
-                        OutlinedTextField(
-                            value = mtuText,
-                            onValueChange = { mtuText = it.filter(Char::isDigit).take(4) },
-                            label = { Text("MTU") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = lockOnSave, onCheckedChange = { lockOnSave = it })
-                    Text(
-                        "Lock profile in UI (hides fields; not root-proof)",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-
-                if (validationErrors.isNotEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            validationErrors.forEach { err ->
-                                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (jsonMode) {
-                        when (val res = ProfileValidator.parseAndValidateJson(rawJson)) {
-                            is ValidationResult.Invalid -> validationErrors = res.issues.map { "${it.fieldPath}: ${it.message}" }
-                            is ValidationResult.Valid -> {
-                                validationErrors = emptyList()
-                                onSaveJson(rawJson, lockOnSave, initial?.expiresAtUtcEpochMs)
-                            }
-                        }
-                    } else {
-                        val candidate = SshProfileConfig(
-                            type = if (tlsEnabled) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,
-                            remarks = remarks,
-                            host = host,
-                            port = port.toIntOrNull() ?: 0,
-                            sshUsername = username,
-                            sshPassword = password,
-                            payloadHost = payloadHost.takeIf { it.isNotBlank() },
-                            tlsEnabled = tlsEnabled,
-                            tlsServerName = sniHost.takeIf { it.isNotBlank() },
-                            pinnedHostKeySha256 = hostKeyPin.takeIf { it.isNotBlank() },
-                            remoteDnsHost = remoteDns,
-                            mtu = mtuText.toIntOrNull() ?: 1400
-                        )
-                        when (val res = ProfileValidator.validate(candidate)) {
-                            is ValidationResult.Invalid -> validationErrors = res.issues.map { "${it.fieldPath}: ${it.message}" }
-                            is ValidationResult.Valid -> {
-                                validationErrors = emptyList()
-                                onSaveForm(res.value, lockOnSave, initial?.expiresAtUtcEpochMs)
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.testTag("save_profile_button")
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }
 
 @Composable

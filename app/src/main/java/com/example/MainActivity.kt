@@ -54,13 +54,21 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.config.ConnectionMode
+import com.example.config.StoredProfile
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AboutScreen
+import com.example.ui.screens.ConnectionModeScreen
+import com.example.ui.screens.EclipseEditorScreen
+import com.example.ui.screens.GenericModeEditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SlowDnsEditorScreen
+import com.example.ui.screens.SshEditorScreen
 import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.V2RayEditorScreen
 import com.example.ui.theme.SshVpnTheme
 import java.io.InputStreamReader
 
@@ -75,6 +83,12 @@ private enum class AppTab(
     STATS("stats", "Stats", Icons.Rounded.ShowChart, Icons.Outlined.ShowChart),
     LOGS("logs", "Logs", Icons.Rounded.ReceiptLong, Icons.Outlined.ReceiptLong),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
+}
+
+private sealed class ModalRoute {
+    data object About : ModalRoute()
+    data object ConnectionModes : ModalRoute()
+    data class ProfileEditor(val mode: ConnectionMode, val existing: StoredProfile?) : ModalRoute()
 }
 
 class MainActivity : ComponentActivity() {
@@ -130,7 +144,8 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
     val pendingImportText by viewModel.pendingImportText.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
-    var showAbout by remember { mutableStateOf(false) }
+    var activeModal by remember { mutableStateOf<ModalRoute?>(null) }
+    var pendingRawConfigText by remember { mutableStateOf<String?>(null) }
     var pendingProfileIdForVpn by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -144,7 +159,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> /* Foreground notification behavior handled gracefully even if denied */ }
+    ) { _ -> /* Handled gracefully */ }
 
     val importDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -156,7 +171,12 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                     val reader = InputStreamReader(stream)
                     val read = reader.read(buf)
                     if (read > 0) {
-                        viewModel.setPendingImportText(String(buf, 0, read))
+                        val content = String(buf, 0, read)
+                        if (activeModal is ModalRoute.ProfileEditor) {
+                            pendingRawConfigText = content
+                        } else {
+                            viewModel.setPendingImportText(content)
+                        }
                     }
                 }
             }
@@ -178,7 +198,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
     LaunchedEffect(pendingImportText) {
         if (pendingImportText != null) {
             currentTab = AppTab.PROFILES
-            showAbout = false
+            activeModal = null
         }
     }
 
@@ -204,6 +224,8 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
         runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
     }
 
+    val isFullScreenModal = activeModal != null
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -212,7 +234,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail && !showAbout) {
+                if (!useRail && !isFullScreenModal) {
                     NavigationBar(
                         windowInsets = WindowInsets.navigationBars,
                         containerColor = MaterialTheme.colorScheme.surface
@@ -223,7 +245,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                                 selected = selected,
                                 onClick = {
                                     currentTab = tab
-                                    showAbout = false
+                                    activeModal = null
                                 },
                                 icon = {
                                     Icon(
@@ -240,7 +262,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
             }
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (useRail && !showAbout) {
+                if (useRail && !isFullScreenModal) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         AppTab.entries.forEach { tab ->
                             val selected = currentTab == tab
@@ -248,7 +270,7 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                                 selected = selected,
                                 onClick = {
                                     currentTab = tab
-                                    showAbout = false
+                                    activeModal = null
                                 },
                                 icon = {
                                     Icon(
@@ -263,75 +285,142 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                     }
                 }
 
-                when {
-                    showAbout -> AboutScreen(onBack = { showAbout = false })
-                    currentTab == AppTab.HOME -> HomeScreen(
-                        snapshot = vpnSnapshot,
-                        selectedProfile = selectedProfile,
-                        liveStats = liveStats,
-                        onMainButtonClick = triggerMainConnect,
-                        onRetryHealthCheck = { viewModel.retryHealthCheck() },
-                        onOpenProfiles = { currentTab = AppTab.PROFILES },
-                        onOpenVpnSettings = openVpnSettings
+                when (val modal = activeModal) {
+                    is ModalRoute.About -> AboutScreen(onBack = { activeModal = null })
+                    is ModalRoute.ConnectionModes -> ConnectionModeScreen(
+                        selectedMode = selectedProfile?.connectionMode ?: ConnectionMode.SSH,
+                        onSelectMode = { chosenMode ->
+                            pendingRawConfigText = null
+                            activeModal = ModalRoute.ProfileEditor(mode = chosenMode, existing = null)
+                        },
+                        onBack = { activeModal = null }
                     )
-                    currentTab == AppTab.PROFILES -> ProfilesScreen(
-                        profiles = profiles,
-                        selectedProfileId = selectedProfile?.id,
-                        exportedBundleText = exportedBundleText,
-                        pendingImportText = pendingImportText,
-                        onSelect = { viewModel.selectProfile(it) },
-                        onConnectProfile = { id ->
-                            viewModel.selectProfile(id)
-                            currentTab = AppTab.HOME
-                            triggerMainConnect()
-                        },
-                        onSaveForm = { id, cfg, locked, exp, done ->
-                            viewModel.saveProfile(id, cfg, locked, exp, done)
-                        },
-                        onSaveJson = { id, raw, locked, exp, done ->
-                            viewModel.saveProfileFromJson(id, raw, locked, exp, done)
-                        },
-                        onDuplicate = { viewModel.duplicateProfile(it) },
-                        onDelete = { viewModel.deleteProfile(it) },
-                        onExport = { id, pass, locked, bind, exp ->
-                            viewModel.exportProfile(id, pass, locked, bind, exp)
-                        },
-                        onClearExported = { viewModel.clearExportedBundle() },
-                        onImportBundle = { text, pass, done ->
-                            viewModel.importBundle(text, pass, done)
-                        },
-                        onPickImportFile = {
-                            importDocumentLauncher.launch(arrayOf("application/octet-stream", "text/plain", "*/*"))
-                        },
-                        onClearPendingImport = { viewModel.setPendingImportText(null) }
-                    )
-                    currentTab == AppTab.STATS -> StatsScreen(
-                        liveStats = liveStats,
-                        history = sessionHistory,
-                        retentionDays = settings.statsRetentionDays,
-                        onClearHistory = { viewModel.clearStatsHistory() }
-                    )
-                    currentTab == AppTab.LOGS -> LogsScreen(
-                        entries = logEntries,
-                        vpnSnapshot = vpnSnapshot,
-                        onClearLogs = { viewModel.clearLogs() }
-                    )
-                    currentTab == AppTab.SETTINGS -> SettingsScreen(
-                        settings = settings,
-                        testingHealthCheck = testingHealthCheck,
-                        lastTestResult = lastTestResult,
-                        onSelectTheme = { viewModel.setThemeMode(it) },
-                        onSaveHealthCheckUrl = { viewModel.setHealthCheckUrl(it) },
-                        onRunHealthCheck = { viewModel.runSettingsHealthCheck() },
-                        onToggleAutoReconnect = { viewModel.setAutoReconnect(it) },
-                        onSetBackoffCap = { viewModel.setMaxBackoffSeconds(it) },
-                        onToggleWakeLock = { viewModel.setHoldWakeLock(it) },
-                        onToggleStrictHostKey = { viewModel.setStrictHostKey(it) },
-                        onSetRetentionDays = { viewModel.setRetentionDays(it) },
-                        onOpenVpnSettings = openVpnSettings,
-                        onOpenBatterySettings = openBatterySettings,
-                        onOpenAbout = { showAbout = true }
-                    )
+                    is ModalRoute.ProfileEditor -> {
+                        val onSaveDone: () -> Unit = {
+                            pendingRawConfigText = null
+                            activeModal = null
+                            currentTab = AppTab.PROFILES
+                        }
+                        when (modal.mode) {
+                            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> SshEditorScreen(
+                                mode = modal.mode,
+                                initial = modal.existing,
+                                onSaveForm = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onSaveJson = { id, raw, locked, exp, _ ->
+                                    viewModel.saveProfileFromJson(id, raw, locked, exp, onSaveDone)
+                                },
+                                onSwitchMode = { activeModal = ModalRoute.ConnectionModes },
+                                onBack = { activeModal = null }
+                            )
+                            ConnectionMode.XRAY -> V2RayEditorScreen(
+                                initial = modal.existing,
+                                onSave = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onBack = { activeModal = null }
+                            )
+                            ConnectionMode.SLOW_DNS -> SlowDnsEditorScreen(
+                                initial = modal.existing,
+                                onSave = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onBack = { activeModal = null }
+                            )
+                            ConnectionMode.ECLIPSE -> EclipseEditorScreen(
+                                initial = modal.existing,
+                                onSave = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onBack = { activeModal = null }
+                            )
+                            else -> GenericModeEditorScreen(
+                                mode = modal.mode,
+                                initial = modal.existing,
+                                pendingRawConfig = pendingRawConfigText,
+                                onPickRawConfigFile = {
+                                    importDocumentLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
+                                },
+                                onSave = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onBack = {
+                                    pendingRawConfigText = null
+                                    activeModal = null
+                                }
+                            )
+                        }
+                    }
+                    null -> when (currentTab) {
+                        AppTab.HOME -> HomeScreen(
+                            snapshot = vpnSnapshot,
+                            selectedProfile = selectedProfile,
+                            liveStats = liveStats,
+                            onMainButtonClick = triggerMainConnect,
+                            onRetryHealthCheck = { viewModel.retryHealthCheck() },
+                            onOpenProfiles = { currentTab = AppTab.PROFILES },
+                            onOpenConnectionModes = { activeModal = ModalRoute.ConnectionModes },
+                            onOpenVpnSettings = openVpnSettings
+                        )
+                        AppTab.PROFILES -> ProfilesScreen(
+                            profiles = profiles,
+                            selectedProfileId = selectedProfile?.id,
+                            exportedBundleText = exportedBundleText,
+                            pendingImportText = pendingImportText,
+                            onSelect = { viewModel.selectProfile(it) },
+                            onConnectProfile = { id ->
+                                viewModel.selectProfile(id)
+                                currentTab = AppTab.HOME
+                                triggerMainConnect()
+                            },
+                            onOpenModePicker = { activeModal = ModalRoute.ConnectionModes },
+                            onEditProfile = { profile ->
+                                pendingRawConfigText = null
+                                activeModal = ModalRoute.ProfileEditor(profile.connectionMode, profile)
+                            },
+                            onDuplicate = { viewModel.duplicateProfile(it) },
+                            onDelete = { viewModel.deleteProfile(it) },
+                            onExport = { id, pass, locked, bind, exp ->
+                                viewModel.exportProfile(id, pass, locked, bind, exp)
+                            },
+                            onClearExported = { viewModel.clearExportedBundle() },
+                            onImportBundle = { text, pass, done ->
+                                viewModel.importBundle(text, pass, done)
+                            },
+                            onPickImportFile = {
+                                importDocumentLauncher.launch(arrayOf("application/octet-stream", "text/plain", "*/*"))
+                            },
+                            onClearPendingImport = { viewModel.setPendingImportText(null) }
+                        )
+                        AppTab.STATS -> StatsScreen(
+                            liveStats = liveStats,
+                            history = sessionHistory,
+                            retentionDays = settings.statsRetentionDays,
+                            onClearHistory = { viewModel.clearStatsHistory() }
+                        )
+                        AppTab.LOGS -> LogsScreen(
+                            entries = logEntries,
+                            vpnSnapshot = vpnSnapshot,
+                            onClearLogs = { viewModel.clearLogs() }
+                        )
+                        AppTab.SETTINGS -> SettingsScreen(
+                            settings = settings,
+                            testingHealthCheck = testingHealthCheck,
+                            lastTestResult = lastTestResult,
+                            onSelectTheme = { viewModel.setThemeMode(it) },
+                            onSaveHealthCheckUrl = { viewModel.setHealthCheckUrl(it) },
+                            onRunHealthCheck = { viewModel.runSettingsHealthCheck() },
+                            onToggleAutoReconnect = { viewModel.setAutoReconnect(it) },
+                            onSetBackoffCap = { viewModel.setMaxBackoffSeconds(it) },
+                            onToggleWakeLock = { viewModel.setHoldWakeLock(it) },
+                            onToggleStrictHostKey = { viewModel.setStrictHostKey(it) },
+                            onSetRetentionDays = { viewModel.setRetentionDays(it) },
+                            onOpenVpnSettings = openVpnSettings,
+                            onOpenBatterySettings = openBatterySettings,
+                            onOpenAbout = { activeModal = ModalRoute.About }
+                        )
+                    }
                 }
             }
         }

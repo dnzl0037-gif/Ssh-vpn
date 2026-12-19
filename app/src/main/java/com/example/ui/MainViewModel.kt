@@ -221,12 +221,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _message.value = MainUiMessage("This profile has expired on the device clock.", isError = true)
                     return
                 }
+                val mode = target.connectionMode
+                if (!mode.isEngineImplemented) {
+                    val hint = mode.requiredCoreHint ?: "the required native transport core"
+                    _message.value = MainUiMessage(
+                        "${mode.displayName} profile is saved and encrypted, but $hint is not bundled in this build.",
+                        isError = true
+                    )
+                    return
+                }
                 val prepIntent = VpnService.prepare(app)
                 if (prepIntent != null) {
                     app.vpnController.markPreparingPermission(
                         target.id,
                         target.displayTitle(),
-                        target.protocolType.displayName,
+                        target.modeBadgeLabel(),
                         target.isLocked
                     )
                     onNeedVpnPermission(prepIntent, target.id)
