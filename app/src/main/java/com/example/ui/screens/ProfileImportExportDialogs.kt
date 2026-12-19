@@ -542,7 +542,7 @@ fun ExportProfileDialog(
                     if (exportTab == 0) {
                         if (!cloudSignedIn) {
                             CloudSignInCard(
-                                description = "Sign in with Google to generate a randomized 20-character Cloud Config code.",
+                                description = "Preparing your secure Cloud Config session…",
                                 onAuthSuccess = onAuthSuccess,
                                 onAuthError = onAuthError
                             )
@@ -727,11 +727,6 @@ private fun CloudExportSuccessCard(
                         fontWeight = FontWeight.Bold
                     ),
                     color = MaterialTheme.colorScheme.primary,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = result.code.emojis.joinToString(""),
-                    fontSize = 24.sp,
                     textAlign = TextAlign.Center
                 )
             }
