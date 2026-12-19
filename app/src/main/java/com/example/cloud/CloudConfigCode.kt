@@ -3,7 +3,6 @@ package com.example.cloud
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.text.BreakIterator
 import java.util.Locale
 
 data class CloudConfigCode(
@@ -41,12 +40,6 @@ data class CloudConfigCode(
         }
 
         private fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(StandardCharsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }
-        }
-    }
-}        private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(input.toByteArray(StandardCharsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
