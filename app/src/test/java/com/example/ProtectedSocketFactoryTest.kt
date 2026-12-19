@@ -50,7 +50,7 @@ class ProtectedSocketFactoryTest {
         }
     }
     @Test
-    fun edgeSshUsesHttpConnectAndIndependentHttpHostWithoutWebSocketUpgrade() {
+    fun edgeSshLegacyWebSocketSettingIsForcedToHttpConnectWithoutUpgrade() {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val received = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
         val serverThread = Thread {
@@ -81,7 +81,7 @@ class ProtectedSocketFactoryTest {
                     tlsEnabled = false,
                     wsHostHeader = "scdn.onessh.net",
                     connectionMode = ConnectionMode.EDGE_SSH.wireType,
-                    connectionMethod = SshConnectionMethod.DIRECT.wireType,
+                    connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
                     proxyHost = "127.0.0.1",
                     proxyPort = server.localPort,
                     sshUsername = "test",
