@@ -129,4 +129,54 @@ class ProtectedSocketFactoryTest {
         assertEquals("aedrjournal.org", tlsSni)
     }
 
+    @Test
+    fun edgeSshDoesNotUseProxyPortWhenProxyHostIsBlank() {
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val receivedRequest = AtomicBoolean(false)
+        val serverThread = Thread {
+            server.accept().use { accepted ->
+                val reader = java.io.BufferedReader(
+                    java.io.InputStreamReader(accepted.getInputStream(), Charsets.US_ASCII)
+                )
+                var firstLine: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (firstLine == null) firstLine = line
+                    if (line.isEmpty()) break
+                }
+                receivedRequest.set(firstLine == "CONNECT 127.0.0.1:${server.localPort} HTTP/1.1")
+                accepted.getOutputStream().apply {
+                    write("HTTP/1.1 200 Connection established\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+            }
+        }
+        serverThread.start()
+
+        try {
+            val factory = ProtectedSocketFactory(
+                config = SshProfileConfig(
+                    host = "127.0.0.1",
+                    port = server.localPort,
+                    tlsEnabled = false,
+                    connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                    connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
+                    proxyHost = "",
+                    proxyPort = 80,
+                    sshUsername = "test",
+                    sshPassword = "pw"
+                ),
+                protectSocket = { true },
+                isLocked = false
+            )
+
+            factory.createSocket("127.0.0.1", server.localPort).close()
+            serverThread.join(3000)
+            assertTrue("Blank proxy host must fall back to the Edge server port", receivedRequest.get())
+        } finally {
+            server.close()
+            serverThread.join(1000)
+        }
+    }
+
 }
