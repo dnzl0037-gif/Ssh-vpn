@@ -298,7 +298,6 @@ fun EclipseEditorScreen(
     var remarks by remember { mutableStateOf(initial?.config?.remarks.orEmpty()) }
     var address by remember { mutableStateOf(startCfg.address) }
     var port by remember { mutableStateOf(startCfg.port.toString()) }
-    var passphrase by remember { mutableStateOf(startCfg.passphrase) }
     var hostHeader by remember { mutableStateOf(startCfg.hostHeader) }
     var useTls by remember { mutableStateOf(startCfg.useTls) }
     var sni by remember { mutableStateOf(startCfg.sni) }
@@ -354,14 +353,6 @@ fun EclipseEditorScreen(
                 label = { Text("Port *") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = passphrase,
-                onValueChange = { passphrase = it },
-                label = { Text("Passphrase *") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -490,7 +481,6 @@ fun EclipseEditorScreen(
                         eclipseConfig = EclipseConfig(
                             address = address.trim(),
                             port = port.toIntOrNull() ?: 0,
-                            passphrase = passphrase,
                             hostHeader = hostHeader.trim(),
                             useTls = useTls,
                             sni = sni.trim(),

@@ -422,9 +422,6 @@ object ProfileValidator {
         if (e.port !in 1..65535) {
             issues += ValidationIssue("$.eclipseConfig.port", "Port must be between 1 and 65535.")
         }
-        if (e.passphrase.isEmpty()) {
-            issues += ValidationIssue("$.eclipseConfig.passphrase", "Passphrase is required.")
-        }
         if (e.sni.isNotBlank() && !isValidEndpointHost(e.sni.trim())) {
             issues += ValidationIssue("$.eclipseConfig.sni", "SNI must be a valid hostname or IPv4 address.")
         }
