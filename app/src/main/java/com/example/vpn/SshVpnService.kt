@@ -202,7 +202,10 @@ class SshVpnService : VpnService() {
                     config = profile.config,
                     isLocked = profile.isLocked,
                     strictHostKeyVerification = settings.strictHostKeyVerification,
-                    protectSocket = { socket -> protectUpstreamSocket(socket) }
+                    protectSocket = { socket -> protectUpstreamSocket(socket) },
+                    connectOnUnderlyingNetwork = { socket, host, port, timeoutMs ->
+                        connectOnUnderlyingNetwork(socket, host, port, timeoutMs)
+                    }
                 )
                 engine.connect()
                 sshEngine = engine
@@ -514,30 +517,53 @@ class SshVpnService : VpnService() {
         wakeLock = null
     }
 
+    /**
+     * Resolve DNS on the selected physical network, bind the socket to that network,
+     * protect it from the VPN, then connect. This prevents DNS/socket routing loops.
+     */
+    private fun connectOnUnderlyingNetwork(
+        socket: java.net.Socket,
+        host: String,
+        port: Int,
+        timeoutMs: Int
+    ) {
+        if (VpnService.prepare(this) != null) {
+            throw IOException("VPN permission is no longer granted; refusing upstream connection.")
+        }
+
+        val network = activeUnderlyingNetwork ?: findActiveNonVpnNetwork()
+            ?: throw IOException("No active non-VPN internet network is available.")
+
+        try {
+            network.bindSocket(socket)
+        } catch (e: Exception) {
+            throw IOException("Could not bind upstream socket to the physical network: ${e.message}", e)
+        }
+
+        if (!protectUpstreamSocket(socket)) {
+            throw IOException("VpnService.protect() failed; upstream connection aborted to prevent a VPN routing loop.")
+        }
+
+        val address = try {
+            network.getAllByName(host).firstOrNull()
+        } catch (e: Exception) {
+            throw IOException("DNS lookup failed on the physical network for $host: ${e.message}", e)
+        } ?: throw java.net.UnknownHostException(host)
+
+        socket.connect(java.net.InetSocketAddress(address, port), timeoutMs)
+    }
+
     private fun protectUpstreamSocket(socket: java.net.Socket): Boolean {
-        // Check VPN authorization is still valid
         if (VpnService.prepare(this) != null) {
             AppLogger.error("VPN", "VPN permission is no longer granted; refusing unprotected upstream socket.")
             return false
         }
 
-        // Bind to the real non-VPN underlying network when known so Android routes outside any TUN interface
-        val underlying = activeUnderlyingNetwork ?: findActiveNonVpnNetwork()
-        val boundToNetwork = if (underlying != null) {
-            runCatching { underlying.bindSocket(socket); true }.getOrDefault(false)
-        } else {
-            false
-        }
+        if (protect(socket)) return true
 
-        if (protect(socket)) {
-            return true
-        }
-
-        // Fallback via ParcelFileDescriptor.fromSocket for OEM libcore quirks with Socket.getFileDescriptor$()
+        // OEM fallback: protect the socket's file descriptor when Socket protection fails.
         val pfdProtected = runCatching {
-            ParcelFileDescriptor.fromSocket(socket).use { pfd ->
-                protect(pfd.fd)
-            }
+            ParcelFileDescriptor.fromSocket(socket).use { pfd -> protect(pfd.fd) }
         }.getOrDefault(false)
 
         if (pfdProtected) {
@@ -545,13 +571,8 @@ class SshVpnService : VpnService() {
             return true
         }
 
-        // Defense-in-depth: our own package is always excluded from the TUN via addDisallowedApplication(packageName).
-        // Some OEM ROMs return false from protect() before establish() completes, even when authorized & bound.
-        AppLogger.warn(
-            "VPN",
-            "VpnService.protect() returned false (boundToNetwork=$boundToNetwork); relying on addDisallowedApplication self-exclusion."
-        )
-        return true
+        AppLogger.error("VPN", "VpnService.protect() failed; refusing to connect an unprotected upstream socket.")
+        return false
     }
 
     private fun findActiveNonVpnNetwork(): Network? {
@@ -566,7 +587,16 @@ class SshVpnService : VpnService() {
                 return active
             }
         }
-        return null
+
+        // If Android reports the VPN as active, fall back to another available
+        // internet-capable non-VPN network (for example Wi-Fi or mobile data).
+        return cm.allNetworks.firstOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
     }
 
     private fun registerNetworkMonitor() {

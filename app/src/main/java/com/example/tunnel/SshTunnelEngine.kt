@@ -24,7 +24,8 @@ class SshTunnelEngine(
     private val config: SshProfileConfig,
     private val isLocked: Boolean,
     private val strictHostKeyVerification: Boolean,
-    private val protectSocket: (Socket) -> Boolean
+    private val protectSocket: (Socket) -> Boolean,
+    private val connectOnUnderlyingNetwork: ((Socket, String, Int, Int) -> Unit)? = null
 ) : Closeable {
 
     @Volatile
@@ -39,9 +40,19 @@ class SshTunnelEngine(
         check(!closed.get()) { "SSH engine is already closed." }
 
         val jsch = JSch()
-        val s = jsch.getSession(config.sshUsername, config.host, config.port)
+        val edgeMode = config.resolvedMode == com.example.config.ConnectionMode.EDGE_SSH
+        val sshHost = if (edgeMode) config.sshHost?.trim()?.takeIf { it.isNotEmpty() } ?: config.host else config.host
+        val sshPort = if (edgeMode) config.sshPort else config.port
+        val s = jsch.getSession(config.sshUsername, sshHost, sshPort)
         s.setPassword(config.sshPassword)
-        s.setSocketFactory(ProtectedSocketFactory(config, protectSocket, isLocked))
+        s.setSocketFactory(
+            ProtectedSocketFactory(
+                config = config,
+                protectSocket = protectSocket,
+                isLocked = isLocked,
+                connectOnUnderlyingNetwork = connectOnUnderlyingNetwork
+            )
+        )
 
         val props = Properties().apply {
             // Host key checking is enforced by our UserInfo/HostKey verifier below

@@ -15,10 +15,9 @@ import java.security.SecureRandom
 class CloudConfigCodeTest {
 
     @Test
-    fun generatedCodeHasSixCharsAndEightEmojisAndValidSha256Hash() {
+    fun generatedCodeHasTwentyAlphanumericCharsAndValidSha256Hash() {
         val code = CloudConfigCode.generate(SecureRandom())
-        assertEquals(6, code.textPart.length)
-        assertEquals(8, code.emojis.size)
+        assertEquals(20, code.textPart.length)
         assertTrue(code.textPart.all { it in 'A'..'Z' || it in '2'..'9' })
         assertTrue(code.codeHash.matches(Regex("^[a-f0-9]{64}$")))
     }
@@ -26,7 +25,7 @@ class CloudConfigCodeTest {
     @Test
     fun parseRoundTripsWithSeparatorsWhitespaceAndCase() {
         val generated = CloudConfigCode.generate()
-        val messyInput = "  ${generated.textPart.lowercase()} • ${generated.emojis.joinToString(" ")}  "
+        val messyInput = "  " + generated.textPart.lowercase().chunked(5).joinToString(" - ") + "  "
         val parsed = CloudConfigCode.parse(messyInput)
         assertNotNull(parsed)
         assertEquals(generated.canonical, parsed!!.canonical)
@@ -35,9 +34,9 @@ class CloudConfigCodeTest {
 
     @Test
     fun parseRejectsWrongCountsAndProducesDistinctRandomCodes() {
-        assertNull(CloudConfigCode.parse("ABC • 🔥🚀🛡⚡🌐🔑💎🛰"))
-        assertNull(CloudConfigCode.parse("ABCDEF • 🔥🚀🛡"))
-        assertNull(CloudConfigCode.parse("ABCDEFGH • 🔥🚀🛡⚡🌐🔑💎🛰"))
+        assertNull(CloudConfigCode.parse("ABC123"))
+        assertNull(CloudConfigCode.parse("ABCDEFGHIJKLMNOPQRSTU"))
+        assertNull(CloudConfigCode.parse("ABCDEFGHIJKLMNOPQRS0"))
 
         val first = CloudConfigCode.generate()
         val second = CloudConfigCode.generate()

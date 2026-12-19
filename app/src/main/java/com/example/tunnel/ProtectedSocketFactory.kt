@@ -46,19 +46,28 @@ import javax.net.ssl.X509TrustManager
 class ProtectedSocketFactory(
     private val config: SshProfileConfig,
     private val protectSocket: (Socket) -> Boolean,
-    private val isLocked: Boolean
+    private val isLocked: Boolean,
+    /** Binds, protects, resolves on, and connects through the physical network. */
+    private val connectOnUnderlyingNetwork: ((Socket, String, Int, Int) -> Unit)? = null
 ) : SocketFactory {
 
     override fun createSocket(host: String, port: Int): Socket {
         val timeoutMs = config.connectTimeoutSeconds * 1000
         val method = resolveEffectiveMethod()
-        val connectHost = if (method.usesProxy && !config.proxyHost.isNullOrBlank()) {
-            config.proxyHost.trim()
-        } else {
-            host.trim()
-        }
-        val connectPort = if (method.usesProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
+        // Proxy host and port are one endpoint. A stale proxyPort must never
+        // override the Edge server port when proxyHost is empty.
+        val configuredProxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }
+        val useConfiguredProxy = method.usesProxy && configuredProxyHost != null
+        val edgeMode = config.resolvedMode == ConnectionMode.EDGE_SSH
+        // The Edge TCP endpoint is independent of TLS SNI and the HTTP Host header.
+        // Always connect to the configured Edge server; apply SNI only in the TLS handshake.
+        val edgeEndpointHost = config.host.trim().ifEmpty { host.trim() }
+        val edgeEndpointPort = config.port.takeIf { it in 1..65535 } ?: port
+        val connectHost = if (useConfiguredProxy) configuredProxyHost!! else if (edgeMode) edgeEndpointHost else host.trim()
+        val connectPort = if (useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
             config.proxyPort
+        } else if (edgeMode) {
+            edgeEndpointPort
         } else {
             port
         }
@@ -152,10 +161,14 @@ class ProtectedSocketFactory(
             runCatching { rawSocket.setPerformancePreferences(0, 2, 1) }
             rawSocket.soTimeout = timeoutMs
 
-            if (!protectSocket(rawSocket)) {
-                throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
+            if (connectOnUnderlyingNetwork != null) {
+                connectOnUnderlyingNetwork.invoke(rawSocket, connectHost, connectPort, timeoutMs)
+            } else {
+                if (!protectSocket(rawSocket)) {
+                    throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
+                }
+                rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
             }
-            rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
 
             val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
                 wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
@@ -180,11 +193,16 @@ class ProtectedSocketFactory(
     }
 
     private fun resolveEffectiveMethod(): SshConnectionMethod {
-        val explicit = config.resolvedMethod
-        if (config.resolvedMode == ConnectionMode.EDGE_SSH && explicit == SshConnectionMethod.DIRECT) {
-            return if (config.tlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
+        if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
+            // Force Edge SSH onto HTTP CONNECT for every profile, including old imports
+            // that still store websocket/websocket-tls as their connection method.
+            return if (config.effectiveTlsEnabled) {
+                SshConnectionMethod.TLS_PROXY
+            } else {
+                SshConnectionMethod.HTTP_PROXY
+            }
         }
-        return explicit
+        return config.resolvedMethod
     }
 
     private fun wrapWithTls(rawSocket: Socket, host: String, port: Int, sniHost: String): SSLSocket {
@@ -237,8 +255,6 @@ class ProtectedSocketFactory(
     }
 
     companion object {
-        internal val EDGE_WS_FALLBACK_PATHS = listOf("/", "/ws", "/ssh", "/ssh-ws")
-
         private val SCHEME_PREFIX_REGEX = Regex("^(https?|wss?)://", RegexOption.IGNORE_CASE)
 
         internal fun normalizeHostEntry(raw: String?): Pair<String?, String?> {
@@ -289,12 +305,8 @@ class ProtectedSocketFactory(
             if (configuredPath != null && configuredPath != "/") {
                 return listOf(configuredPath)
             }
-            if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
-                val ordered = ArrayList<String>(EDGE_WS_FALLBACK_PATHS.size + 1)
-                if (embeddedPath != null) ordered += embeddedPath
-                ordered += EDGE_WS_FALLBACK_PATHS
-                return ordered.distinct()
-            }
+            // WebSocket path handling belongs only to regular SSH WebSocket profiles.
+            // Edge SSH is forced through HTTP CONNECT before this helper can be reached.
             return listOfNotNull(embeddedPath, configuredPath ?: "/").distinct().take(1)
         }
     }
@@ -378,10 +390,21 @@ class ProtectedSocketFactory(
         out.flush()
 
         val response = drainHttpHeaderBlock(socket.getInputStream(), maxBytes = 4096)
-        if (!response.contains(" 200") && !response.contains(" 101")) {
-            throw IOException("HTTP proxy rejected tunnel request.")
+        val statusLine = response.lineSequence().firstOrNull()?.trim().orEmpty()
+        val accepted = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(200|101)(?:\\s|$)", RegexOption.IGNORE_CASE)
+            .containsMatchIn(statusLine)
+        if (!accepted) {
+            val diagnostic = statusLine.ifBlank { "empty response (connection closed before HTTP status)" }
+            AppLogger.logProfileEvent(
+                LogSeverity.ERROR,
+                "Proxy",
+                isLocked,
+                "${config.host}:${config.port}",
+                "CONNECT rejected: $diagnostic"
+            )
+            throw IOException("HTTP proxy rejected tunnel request: $diagnostic")
         }
-        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel.")
+        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel ($statusLine).")
     }
 
     private fun sendBoundedPrelude(socket: Socket, template: String, host: String, port: Int) {
@@ -419,7 +442,7 @@ class ProtectedSocketFactory(
             val b = input.read()
             if (b == -1) break
             count++
-            if (sb.length < 128) sb.append(b.toChar())
+            if (sb.length < 512) sb.append(b.toChar())
             if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
                 break
             }

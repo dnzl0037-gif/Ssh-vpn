@@ -85,7 +85,7 @@ fun EdgeSshEditorScreen(
     var validationErrors by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun buildConfig(): SshProfileConfig {
-        val method = if (tlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
+        val method = if (tlsEnabled) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
         val raw = SshProfileConfig(
             schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
             type = if (tlsEnabled) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,
@@ -98,7 +98,6 @@ fun EdgeSshEditorScreen(
             tlsEnabled = tlsEnabled,
             tlsServerName = sni.takeIf { tlsEnabled && it.isNotBlank() },
             wsHostHeader = hostHeader.takeIf { it.isNotBlank() },
-            wsPath = initCfg?.wsPath?.takeIf { it.isNotBlank() } ?: "/",
             connectionMethod = method.wireType,
             separateSniHost = bypass,
             remoteDnsHost = initCfg?.remoteDnsHost ?: "1.1.1.1",
@@ -258,7 +257,7 @@ fun EdgeSshEditorScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Recommended. Lets SNI and Host differ on the CDN.",
+                            text = "Enable when your provider requires different TLS SNI and HTTP Host values.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

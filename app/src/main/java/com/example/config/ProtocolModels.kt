@@ -25,7 +25,7 @@ enum class ConnectionMode(
     EDGE_SSH(
         wireType = "edge-ssh",
         displayName = "Edge SSH",
-        subtitle = "CDN-friendly SSH over WebSocket / TLS with separate SNI & Host",
+        subtitle = "SSH over HTTP CONNECT with optional TLS and independent SNI & HTTP Host",
         isEngineImplemented = true,
         engineBadge = "Live Engine"
     ),
