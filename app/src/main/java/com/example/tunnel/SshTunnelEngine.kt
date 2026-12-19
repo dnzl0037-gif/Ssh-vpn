@@ -39,7 +39,10 @@ class SshTunnelEngine(
         check(!closed.get()) { "SSH engine is already closed." }
 
         val jsch = JSch()
-        val s = jsch.getSession(config.sshUsername, config.host, config.port)
+        val edgeMode = config.resolvedMode == com.example.config.ConnectionMode.EDGE_SSH
+        val sshHost = if (edgeMode) config.sshHost?.trim()?.takeIf { it.isNotEmpty() } ?: config.host else config.host
+        val sshPort = if (edgeMode) config.sshPort else config.port
+        val s = jsch.getSession(config.sshUsername, sshHost, sshPort)
         s.setPassword(config.sshPassword)
         s.setSocketFactory(ProtectedSocketFactory(config, protectSocket, isLocked))
 
