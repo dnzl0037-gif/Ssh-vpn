@@ -65,11 +65,15 @@ class ProtectedSocketFactory(
 
         val rawSocket = Socket()
         try {
+            // Allocate the underlying OS socket FD before calling VpnService.protect().
+            // Unbound java.net.Socket() instances have no native FD on Android, causing protect() to return false.
+            runCatching { rawSocket.bind(null) }.onFailure { rawSocket.bind(InetSocketAddress(0)) }
+            rawSocket.tcpNoDelay = true
+            rawSocket.soTimeout = timeoutMs
+
             if (!protectSocket(rawSocket)) {
                 throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
             }
-            rawSocket.tcpNoDelay = true
-            rawSocket.soTimeout = timeoutMs
             rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
 
             var transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {

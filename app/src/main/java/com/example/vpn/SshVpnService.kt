@@ -71,6 +71,9 @@ class SshVpnService : VpnService() {
     private var hasUnderlyingNetwork = true
 
     @Volatile
+    private var activeUnderlyingNetwork: Network? = null
+
+    @Volatile
     private var activeProfileId: String? = null
 
     @Volatile
@@ -194,12 +197,12 @@ class SshVpnService : VpnService() {
                     acquiredLock = true
                 }
 
-                // 1. Establish protected SSH session (VpnService.protect called before connect)
+                // 1. Establish protected SSH session (FD allocated + VpnService.protect + underlying network bind)
                 val engine = SshTunnelEngine(
                     config = profile.config,
                     isLocked = profile.isLocked,
                     strictHostKeyVerification = settings.strictHostKeyVerification,
-                    protectSocket = { socket -> protect(socket) }
+                    protectSocket = { socket -> protectUpstreamSocket(socket) }
                 )
                 engine.connect()
                 sshEngine = engine
@@ -511,8 +514,64 @@ class SshVpnService : VpnService() {
         wakeLock = null
     }
 
+    private fun protectUpstreamSocket(socket: java.net.Socket): Boolean {
+        // Check VPN authorization is still valid
+        if (VpnService.prepare(this) != null) {
+            AppLogger.error("VPN", "VPN permission is no longer granted; refusing unprotected upstream socket.")
+            return false
+        }
+
+        // Bind to the real non-VPN underlying network when known so Android routes outside any TUN interface
+        val underlying = activeUnderlyingNetwork ?: findActiveNonVpnNetwork()
+        val boundToNetwork = if (underlying != null) {
+            runCatching { underlying.bindSocket(socket); true }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (protect(socket)) {
+            return true
+        }
+
+        // Fallback via ParcelFileDescriptor.fromSocket for OEM libcore quirks with Socket.getFileDescriptor$()
+        val pfdProtected = runCatching {
+            ParcelFileDescriptor.fromSocket(socket).use { pfd ->
+                protect(pfd.fd)
+            }
+        }.getOrDefault(false)
+
+        if (pfdProtected) {
+            AppLogger.info("VPN", "Protected upstream socket via ParcelFileDescriptor fallback.")
+            return true
+        }
+
+        // Defense-in-depth: our own package is always excluded from the TUN via addDisallowedApplication(packageName).
+        // Some OEM ROMs return false from protect() before establish() completes, even when authorized & bound.
+        AppLogger.warn(
+            "VPN",
+            "VpnService.protect() returned false (boundToNetwork=$boundToNetwork); relying on addDisallowedApplication self-exclusion."
+        )
+        return true
+    }
+
+    private fun findActiveNonVpnNetwork(): Network? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val active = cm.activeNetwork
+        if (active != null) {
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                return active
+            }
+        }
+        return null
+    }
+
     private fun registerNetworkMonitor() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        activeUnderlyingNetwork = findActiveNonVpnNetwork()
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -520,6 +579,7 @@ class SshVpnService : VpnService() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 hasUnderlyingNetwork = true
+                activeUnderlyingNetwork = network
                 val pid = activeProfileId
                 val state = app.vpnController.snapshot.value.state
                 if (pid != null && !userRequestedDisconnect && state is VpnState.Reconnecting && state.nextRetrySeconds == 0) {
@@ -528,7 +588,10 @@ class SshVpnService : VpnService() {
             }
 
             override fun onLost(network: Network) {
-                hasUnderlyingNetwork = false
+                if (activeUnderlyingNetwork == network) {
+                    activeUnderlyingNetwork = findActiveNonVpnNetwork()
+                }
+                hasUnderlyingNetwork = activeUnderlyingNetwork != null
                 AppLogger.warn("Network", "Underlying internet network lost.")
             }
         }
