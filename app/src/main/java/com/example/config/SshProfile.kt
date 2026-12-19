@@ -70,9 +70,15 @@ data class SshProfileConfig(
         get() = SshConnectionMethod.fromWireType(connectionMethod)
 
     val effectiveTlsEnabled: Boolean
-        get() = tlsEnabled ||
-            type.equals(ProtocolType.SSH_TLS.wireType, ignoreCase = true) ||
-            resolvedMethod.usesTls
+        get() = if (resolvedMode == ConnectionMode.EDGE_SSH) {
+            // Edge SSH TLS is controlled by its own TLS setting/type.
+            // Ignore legacy WebSocket-TLS method values on imported profiles.
+            tlsEnabled || type.equals(ProtocolType.SSH_TLS.wireType, ignoreCase = true)
+        } else {
+            tlsEnabled ||
+                type.equals(ProtocolType.SSH_TLS.wireType, ignoreCase = true) ||
+                resolvedMethod.usesTls
+        }
 }
 
 /**
