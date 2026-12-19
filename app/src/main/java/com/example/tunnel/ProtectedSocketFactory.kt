@@ -46,7 +46,9 @@ import javax.net.ssl.X509TrustManager
 class ProtectedSocketFactory(
     private val config: SshProfileConfig,
     private val protectSocket: (Socket) -> Boolean,
-    private val isLocked: Boolean
+    private val isLocked: Boolean,
+    /** Binds, protects, resolves on, and connects through the physical network. */
+    private val connectOnUnderlyingNetwork: ((Socket, String, Int, Int) -> Unit)? = null
 ) : SocketFactory {
 
     override fun createSocket(host: String, port: Int): Socket {
@@ -159,10 +161,14 @@ class ProtectedSocketFactory(
             runCatching { rawSocket.setPerformancePreferences(0, 2, 1) }
             rawSocket.soTimeout = timeoutMs
 
-            if (!protectSocket(rawSocket)) {
-                throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
+            if (connectOnUnderlyingNetwork != null) {
+                connectOnUnderlyingNetwork.invoke(rawSocket, connectHost, connectPort, timeoutMs)
+            } else {
+                if (!protectSocket(rawSocket)) {
+                    throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
+                }
+                rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
             }
-            rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
 
             val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
                 wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
