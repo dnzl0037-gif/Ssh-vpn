@@ -67,6 +67,15 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        listOf(
+          "robolectric.offline",
+          "robolectric.dependency.dir",
+          "robolectric.dependency.repo.url"
+        ).forEach { key ->
+          System.getProperty(key)?.let { value ->
+            it.systemProperty(key, value)
+          }
+        }
         it.testLogging {
           events("failed", "skipped")
           exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

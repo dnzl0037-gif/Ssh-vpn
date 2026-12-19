@@ -58,8 +58,59 @@ jobs:
             ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
           fi
 
+      - name: Cache Robolectric Android SDK 36 artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric Android SDK 36 artifact if missing
+        run: |
+          COORD="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          JAR="android-all-instrumented-16-robolectric-13921718-i7.jar"
+          POM="android-all-instrumented-16-robolectric-13921718-i7.pom"
+          DEST="$HOME/.m2/repository/$COORD"
+          mkdir -p "$DEST"
+
+          fetch_artifact() {
+            local file="$1"
+            if [ -s "$DEST/$file" ]; then
+              return 0
+            fi
+            for base in \
+              "https://maven-central.storage-download.googleapis.com/maven2" \
+              "https://repo.maven.apache.org/maven2" \
+              "https://repo1.maven.org/maven2"; do
+              echo "Fetching $base/$COORD/$file ..."
+              if curl -fSL --retry 5 --retry-delay 5 --retry-all-errors \
+                --connect-timeout 30 --max-time 600 \
+                -H "User-Agent: curl-github-actions/1.0" \
+                "$base/$COORD/$file" -o "$DEST/$file.tmp"; then
+                mv "$DEST/$file.tmp" "$DEST/$file"
+                return 0
+              fi
+              rm -f "$DEST/$file.tmp"
+            done
+            echo "ERROR: Failed to download $file from all mirrors." >&2
+            return 1
+          }
+
+          fetch_artifact "$JAR"
+          fetch_artifact "$JAR.sha512"
+          fetch_artifact "$POM"
+          fetch_artifact "$POM.sha512"
+
+          EXPECTED_SHA="$(awk '{print $1}' "$DEST/$JAR.sha512")"
+          ACTUAL_SHA="$(sha512sum "$DEST/$JAR" | awk '{print $1}')"
+          if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+            echo "Checksum mismatch for $JAR (re-fetching next run)." >&2
+            rm -f "$DEST/$JAR" "$DEST/$JAR.sha512"
+            exit 1
+          fi
+          ls -lh "$DEST"
+
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon -Drobolectric.offline=true -Drobolectric.dependency.dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7" -Drobolectric.dependency.repo.url="https://maven-central.storage-download.googleapis.com/maven2"
 
       - name: Print unit test failure details
         if: failure()
@@ -73,7 +124,7 @@ jobs:
               root = ET.parse(f).getroot()
               for tc in root.findall("testcase"):
                   for bad in list(tc.findall("failure")) + list(tc.findall("error")):
-                      msg = (bad.get("message") or bad.text or "Test failed").splitlines()[0][:300]
+                      msg = (bad.get("message") or bad.text or "Test failed").splitlines()[0][:500]
                       name = f"{tc.get('classname')}.{tc.get('name')}"
                       failures.append((name, msg))
                       print(f"::error title={name}::{msg}")
