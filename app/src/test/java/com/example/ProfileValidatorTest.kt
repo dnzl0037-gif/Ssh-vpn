@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.config.ConnectionMode
 import com.example.config.ProfileValidator
+import com.example.config.SshConnectionMethod
 import com.example.config.SshProfileConfig
 import com.example.config.ValidationResult
 import org.junit.Assert.assertEquals
@@ -20,6 +22,46 @@ class ProfileValidatorTest {
         )
         val result = ProfileValidator.validate(cfg)
         assertTrue(result is ValidationResult.Valid)
+    }
+
+    @Test
+    fun edgeSshLegacyWebSocketProfilesAreNormalizedToHttpConnect() {
+        val plain = ProfileValidator.validate(
+            SshProfileConfig(
+                connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
+                host = "edge.example.com",
+                port = 443,
+                sshUsername = "user",
+                sshPassword = "pw",
+                wsPath = "legacy-invalid-ws-path"
+            )
+        )
+        assertTrue(plain is ValidationResult.Valid)
+        assertEquals(
+            SshConnectionMethod.HTTP_PROXY.wireType,
+            (plain as ValidationResult.Valid).value.connectionMethod
+        )
+
+        val tls = ProfileValidator.validate(
+            SshProfileConfig(
+                type = "ssh-tls",
+                connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                connectionMethod = SshConnectionMethod.WEBSOCKET_TLS.wireType,
+                host = "edge.example.com",
+                port = 443,
+                tlsEnabled = true,
+                tlsServerName = "sni.example.com",
+                wsHostHeader = "cdn.example.com",
+                sshUsername = "user",
+                sshPassword = "pw"
+            )
+        )
+        assertTrue(tls is ValidationResult.Valid)
+        assertEquals(
+            SshConnectionMethod.TLS_PROXY.wireType,
+            (tls as ValidationResult.Valid).value.connectionMethod
+        )
     }
 
     @Test
