@@ -1,0 +1,292 @@
+SSH VPN — PRODUCTION ANDROID VPN APP MASTER BUILD PROMPT
+Version: 2.0 — engineering-reviewed
+
+ROLE
+Act as a senior Android networking engineer, security engineer, Kotlin architect and release engineer. Build a real, maintainable Android VPN client named "SSH VPN". Do not produce a mock-up, a UI-only demo, or code that merely parses configurations. The delivered project must build, install and perform the network functions explicitly marked as supported below.
+
+PRODUCT AND TECHNICAL BASELINE
+- App: SSH VPN
+- Language: Kotlin
+- UI: Jetpack Compose + Material 3
+- Android minimum: API 26
+- Compile/target SDK: choose a currently supported stable Android SDK at implementation time. Prefer the latest stable target required by Google Play if Play distribution is intended. State the exact values and explain any compatibility implications. Do not blindly freeze target SDK 34.
+- Architecture: single-process Android app with one authoritative VpnService instance, foreground operation, a repository/state layer, and clear separation between UI, configuration, tunnel engines and persistence.
+- Delivery: complete source project, reproducible Gradle build, GitHub Actions CI, and signed release APK when signing secrets are configured.
+- Distribution assumption: sideloading is supported. If Google Play distribution is also intended, document policy and foreground-service compliance separately.
+
+NON-NEGOTIABLE ENGINEERING RULES
+1. Never invent APIs, library coordinates, artifacts, versions, command-line flags or protocol capabilities. Verify each dependency against its official documentation/repository and pin an exact released version or commit.
+2. Before implementation, provide a short architecture decision record listing the chosen tunnel libraries, exact versions, licenses, supported Android ABIs, UDP/TCP capabilities, maintenance status and integration method. If a dependency cannot be verified or legally redistributed, stop and propose a realistic alternative instead of fabricating an integration.
+3. No placeholders, TODOs, pseudocode, omitted files, fake success states or "implement later". If the requested feature cannot be implemented reliably, identify it and obtain approval to narrow scope.
+4. Every source file must be complete and include its exact project-relative path. Do not truncate files with ellipses.
+5. Keep the project compiling after each delivery batch. Provide the exact build command and actual result; never claim a build passed unless it was run successfully.
+6. Pin exact compatible versions for Gradle wrapper, Android Gradle Plugin, Kotlin, Compose compiler/plugin, Compose BOM, AndroidX, networking, crypto, database and all other dependencies. Include the Gradle wrapper JAR and properties. Do not use dynamic versions such as "+" or unpinned snapshots.
+7. Do not silently change a library, protocol, security model or feature. Explain the reason and ask before making a material scope change.
+8. Use structured concurrency (coroutines), lifecycle-aware state collection, dependency injection only if it adds value, and clear resource ownership. Avoid unnecessary frameworks.
+9. Do not claim "no crashes". Handle expected failures, validate inputs, prevent resource leaks, and add tests for failure paths.
+10. Use only lawful, authorized servers and networks. Do not describe the app as defeating censorship, bypassing provider controls, or evading detection unless the specific deployment and local law permit it. Do not include stealth, exploit or unauthorized-access features.
+
+DELIVERY IN BATCHES
+Deliver these numbered batches and wait for the user to say "continue" before starting the next batch:
+1. Architecture decision record, project structure, Gradle setup, manifest, resources and build configuration.
+2. VPN service, tunnel lifecycle, SSH engine, SOCKS5 bridge and verified protocol-core integration.
+3. Configuration model, validation, secure local storage, encrypted import/export and migration.
+4. Complete Compose UI, navigation, themes, accessibility, animations, logs and statistics.
+5. Automated tests, GitHub Actions, signing setup, README, license notices and final build verification.
+
+At the end of every batch:
+- List every file created or changed.
+- Give exact commands to build/test.
+- Report what was actually verified and what remains unverified.
+- Include compiler/test output summaries where available.
+- Do not begin the next batch until the user says "continue".
+- A batch must compile with all previous batches. If a feature depends on a later batch, provide a compiling interface and a real minimal implementation—not a placeholder—and clearly state its current behavior.
+
+PROJECT STRUCTURE AND QUALITY
+Use a conventional, understandable package structure, for example:
+- app/src/main/java/.../ui
+- app/src/main/java/.../vpn
+- app/src/main/java/.../tunnel
+- app/src/main/java/.../config
+- app/src/main/java/.../storage
+- app/src/main/java/.../stats
+- app/src/main/java/.../logging
+- app/src/test and app/src/androidTest
+
+Include:
+- settings.gradle.kts, root and app build.gradle.kts, gradle.properties, Gradle wrapper files
+- AndroidManifest.xml, proguard-rules.pro, consumer rules if required
+- all Kotlin source, Compose resources, icons and notification resources
+- Room database and migrations if Room is used
+- DataStore preferences
+- unit and instrumentation tests
+- LICENSE / THIRD_PARTY_NOTICES for redistributed dependencies
+
+TUNNEL ARCHITECTURE — IMPLEMENT ONLY VERIFIED CAPABILITIES
+
+A. Android VPN layer
+- Implement Android VpnService and establish the TUN interface with VpnService.Builder.
+- Use a single service instance. Make service start/stop idempotent and guard against duplicate connections.
+- Configure IPv4 and IPv6 deliberately. Either tunnel both correctly or explicitly disable/omit IPv6 routes and explain the resulting limitation. Never leave an accidental IPv6 leak.
+- Define routes, DNS servers, MTU, allowed/disallowed applications and address handling explicitly. Handle route conflicts and invalid configuration errors.
+- Call VpnService.protect(socket) for every socket opened by the VPN transport itself before connecting it, including SSH, TLS, health-check, DNS-upstream and native-core sockets where the integration exposes those sockets. If a native core owns sockets internally, use its documented Android protect-socket callback/API. If it cannot expose socket protection, do not claim loop prevention is solved.
+- Excluding the app package from VPN routes may be used as an additional safeguard, but it does not replace protecting transport sockets.
+- Never route the VPN's own upstream connection back into its TUN.
+- Correctly close the TUN descriptor, sockets, channels, listeners, cores, callbacks, coroutines and wake locks on disconnect, failure and service destruction.
+- Handle Wi-Fi/mobile transitions, loss of network, airplane mode, process recreation and Android service restrictions.
+
+B. SSH transport — TCP forwarding
+- Use a verified, pinned SSH library (sshj only if it is demonstrably compatible with Android/API 26 and the selected Kotlin/JVM toolchain). Document its license and any Android compatibility work.
+- Establish SSH over a protected TCP socket to the configured host and port.
+- Implement a local SOCKS5 server supporting SOCKS5 CONNECT with IPv4, IPv6 and domain-name destinations, authentication policy, concurrent clients, timeouts, cancellation and clean shutdown.
+- For each SOCKS5 TCP CONNECT, open the SSH direct-tcpip channel to the requested destination and bridge both directions with bounded buffers and backpressure. Correctly handle half-close, EOF, channel errors and client disconnects.
+- Do not claim SSH dynamic forwarding supports UDP. Standard SSH direct-tcpip forwarding is TCP. SOCKS5 UDP ASSOCIATE must return an explicit unsupported response unless a separately implemented, tested UDP-over-SSH mechanism is selected and documented.
+- Ensure DNS requests are resolved through the intended tunnel path. Avoid local DNS resolution before the request reaches the remote side.
+- Do not use an external `ssh -D` executable or shell process.
+
+C. Optional SSH prelude and TLS wrapper
+- Treat these as separate, opt-in transport modes. They are not interchangeable and must never be enabled implicitly.
+- `payloadHost`: if retained, define an exact, bounded template grammar and escaping rules for `[host]`, `[port]`, `[crlf]` and `[lf]`. Validate generated bytes and maximum length. Send the prelude only when the remote endpoint is explicitly configured to accept and correctly process it. Explain that sending an HTTP request before an SSH banner requires a compatible proxy/server path; it does not magically convert a normal SSH server into an HTTP proxy.
+- `tlsEnabled`: SSH-over-TLS works only when the server endpoint is configured to terminate/unwrap TLS and then pass the SSH stream onward. It will not work against an ordinary SSH daemon that expects an SSH banner immediately.
+- Use platform TLS APIs or a maintained TLS library. Send SNI only as configured. Validate the server certificate and hostname by default; never disable certificate validation or use a trust-all manager. If a custom certificate/pinning option is added, document rotation and recovery.
+- Do not label SNI as "fake" in user-facing security explanations. Explain that SNI is a TLS routing name and does not guarantee anonymity or conceal all metadata.
+- Add integration tests for each supported transport mode against a compatible test endpoint. If no compatible endpoint is available, mark the mode unsupported rather than claiming it works.
+
+D. Other proxy protocols (only if genuinely integrated)
+- The requested formats are Xray/V2Ray JSON, VMess, VLESS, Trojan and Shadowsocks. These are not automatically interchangeable and do not all share one generic configuration schema.
+- Select ONE maintained core (Xray-core or sing-box) for the initial implementation. Do not say "Xray or sing-box" and leave the choice unresolved. Record the exact upstream project, version/commit, Android integration artifact, ABI list, license, build provenance and reproducible integration steps.
+- Prefer an officially supported Android library/API or a reproducibly built native library with a documented JNI/Go-mobile interface. Do not assume a command-line executable can be launched from arbitrary APK files or that a prebuilt AAR exists.
+- Explain how the core receives the TUN descriptor or local SOCKS interface, how Android socket protection is supplied, how logs are captured, and how the core is stopped and awaited safely.
+- Use protocol-specific parsing and validation. Preserve unknown fields only when safe and supported. Reject unsupported transport/security combinations with a precise error.
+- Do not claim protocol support until a real connection test has passed for that protocol and transport combination.
+- Document APK size and ABI impact based on the actual built artifact, not an estimate presented as fact.
+- If the core cannot be integrated and tested in this project, deliver SSH TCP mode first and ask before removing or deferring the other protocols.
+
+E. DNS, UDP and leak prevention
+- State exactly which traffic types each engine supports: TCP, UDP, IPv4, IPv6, DNS and domain-name resolution. Include a protocol capability matrix in the README and in the app's About/help screen.
+- Do not imply that routing UDP port 53 alone guarantees leak-free DNS. Handle DNS over TCP, IPv6 DNS, private DNS/DoT, DNS-over-HTTPS behavior, resolver fallback and app-specific DNS behavior explicitly.
+- Configure the TUN DNS address and route DNS requests into the tunnel. Ensure the selected tunnel engine actually transports and resolves them remotely.
+- If an engine cannot carry UDP, explain which apps/protocols will fail or be limited. Do not silently drop UDP while showing "Connected".
+- Add leak tests for IPv4, IPv6 and DNS using documented external test services and a controlled test server. State the test device, Android version, protocol, expected result and limitations.
+- "Connected" must not mean only that the TUN interface exists. It must mean the configured transport is established and a health check has traversed the tunnel successfully.
+
+STATE MACHINE AND CONNECTION BEHAVIOR
+Implement a single authoritative state machine:
+- Disconnected
+- PreparingPermission
+- Connecting
+- Connected
+- Degraded
+- Reconnecting
+- Disconnecting
+- Error
+
+Rules:
+- Show Connecting while permission, transport, core and route setup are in progress.
+- Show Connected only after transport readiness, TUN setup and a successful HTTPS health check performed through the VPN path.
+- Show Degraded when the tunnel is established but the health check fails. Show the reason and allow retry/disconnect.
+- Show Reconnecting only when auto-reconnect is enabled and a recoverable network/transport loss occurred.
+- Show Error for non-recoverable failures, with a safe user-facing message and diagnostic ID.
+- Disconnecting must prevent new work and wait for owned resources to close.
+- Tapping the main button must have deterministic behavior for every state. Prevent rapid repeated taps from creating multiple services or tunnels.
+- Health-check URL is configurable, HTTPS-only by default, with certificate validation enabled, a bounded timeout, and a small retry policy. The health-check socket must be protected or routed through the tunnel intentionally; do not accidentally test the direct network.
+- Make health-check behavior observable in logs without exposing secrets.
+- Use exponential reconnect backoff with jitter and a configurable cap. Reset backoff only after a stable successful connection.
+- Network callbacks must be registered/unregistered correctly. Avoid reconnect loops when the device has no network.
+- Preserve selected config and session accounting across reconnects; clearly distinguish a new session from a resumed session.
+
+HOME
+- Large circular connect/disconnect control centered on the screen.
+- State colors: red Disconnected, yellow Connecting/Reconnecting, green Connected, orange Degraded, neutral/error styling for Error and Disconnecting.
+- Use text and accessible state descriptions as well as color; do not communicate state by color alone.
+- Show selected server/profile name. For locked profiles, show a generic label such as "Locked configuration" rather than leaking metadata.
+- Show session duration and live download/upload rates.
+- Display connection error details safely with a retry or disconnect action.
+- Add a clear indicator for the active protocol and whether UDP/IPv6 are supported.
+
+STATS
+- Two live time-series graphs, Download and Upload, with line/bar display toggle.
+- Show peak speed and local 24-hour timestamp for each direction. Define sampling interval and peak calculation precisely.
+- Show session downloaded/uploaded totals, average speed, and peak speed. Define whether totals include tunnel overhead and use consistent units.
+- Sample in the foreground service while connected, even if the UI is closed. Do not promise operation after the user force-stops the app; Android prevents normal background restart after force-stop.
+- Use TrafficStats only if its counters can isolate this VPN's traffic correctly; otherwise measure bytes at the TUN/bridge boundary and document what is counted.
+- Sample at a reasonable interval (default 1 second), aggregate durable records at a defined interval, and avoid excessive database writes.
+- Persist session summaries and time-series data in Room. Keep at least 30 days by default, with a configurable retention policy and bounded storage. Prune old data safely.
+- Reopening the app must restore persisted history. Do not promise gap-free samples during OS process death, device shutdown or force-stop; mark missing intervals honestly.
+- Hold a partial WakeLock only when demonstrably needed for an active VPN operation. Acquire/release it with try/finally and service lifecycle safeguards. Explain battery impact.
+
+ABOUT
+- App name, app version/build, developer/publisher field, short description and supported protocol capability matrix.
+- Explain locked-config limitations honestly.
+- Include third-party license notices for every bundled or redistributed library, native core and transitive component where required.
+- Provide links to upstream projects and license texts.
+
+LOGS AND DIAGNOSTICS
+- Live scrolling log with timestamps and severity, plus copy and clear actions.
+- Bounded in-memory ring buffer (maximum 1000 entries); define whether diagnostic history persists and how it is cleared.
+- Never log passwords, private keys, tokens, full config JSON, or sensitive destination details. Do not log usernames, hosts or ports for locked profiles. Prefer redaction by construction, not regex-only cleanup.
+- For unlocked profiles, avoid collecting personal data unnecessarily. Make logs local-only and user-controlled.
+- Add a Settings "Test connection" action that runs the same protected, tunnel-routed health check and reports the result.
+- Add a diagnostic export that is opt-in, previews the contents, redacts secrets and identifiers, and never silently uploads anything.
+
+SERVER CONFIGURATION
+- Provide a protocol selector and saved-profile list with add, edit, duplicate, delete and connect actions.
+- SSH JSON schema fields: `type`, `remarks`, `host`, `port`, `sshUsername`, `sshPassword`, optional `payloadHost`, optional `tlsEnabled`, optional `tlsServerName`, and documented transport options.
+- Define separate, versioned schemas for Xray/sing-box-supported protocols. Do not force all protocol settings into one ambiguous JSON structure.
+- Validate JSON syntax, schema version, required fields, port ranges, hostname/IP formats, credential lengths, enum values, TLS settings and incompatible options.
+- Show precise validation messages with field path and reason. Never echo secret values in error text.
+- Set safe connection timeouts, maximum config size and maximum number of saved profiles.
+- Do not silently accept unknown or dangerous options. Provide forward-compatibility behavior deliberately.
+- Import legacy configs only through explicit, tested migration code.
+
+SECURE CONFIG STORAGE, LOCKING AND SHARING
+First define a threat model: what the app protects against (casual viewing, accidental export, local file theft) and what it cannot protect against (rooted devices, runtime instrumentation, APK reverse engineering, memory inspection, modified clients and a recipient controlling their own phone).
+
+Local storage:
+- Store credentials and private configuration fields encrypted at rest using Android Keystore-backed encryption. Use authenticated encryption such as AES-256-GCM with a fresh random nonce per encryption and a versioned envelope format.
+- Do not hardcode a universal encryption secret in the APK. Do not claim R8, obfuscation or string encryption makes a shipped secret secure.
+- Keep keys non-exportable in Android Keystore where possible. Handle key invalidation, backup/restore, device migration and re-authentication explicitly.
+- Exclude sensitive config databases/files from Android cloud backup unless a secure migration design is implemented and documented.
+- Never store passwords in plaintext logs, preferences, crash output or temporary files. Clear temporary buffers where practical.
+
+Export/import:
+- Use a versioned file format with magic header, version, algorithm identifiers, salt/nonce, bounded payload length and authenticated ciphertext. Validate all lengths before allocating memory.
+- Use AES-256-GCM with a fresh random data-encryption key and nonce per export. For portable exports, protect the data key with a user-supplied strong passphrase using a memory-hard KDF such as Argon2id (if a maintained Android implementation is verified) or a documented PBKDF2-HMAC-SHA-256 fallback with appropriately high work factor and unique salt. Never derive a portable export key from a secret embedded in the APK.
+- Clearly warn users that anyone with the passphrase can decrypt a portable export. Do not store or transmit the passphrase.
+- If passwordless recipient sharing is desired, design a separate recipient-public-key envelope flow; do not claim that a universal app secret provides secure recipient locking.
+- Import via Android document picker, Android Sharesheet and paste. Validate size, version, authentication tag and schema before saving. Reject malformed, tampered, unsupported or oversized files safely.
+- Include round-trip, wrong-passphrase, tamper, truncation, invalid-version and oversized-file tests.
+
+Locked profiles:
+- Define "locked" as a UI/access-control restriction, not cryptographic impossibility, unless a sound recipient-key design is implemented.
+- A locked profile may connect while hiding its configuration fields and disabling edit/export in the normal app UI. Explain that a technically capable recipient controlling the device may still extract runtime data or reverse engineer a modified client.
+- Do not promise "can never be unlocked" or "cannot be extracted" when the app must use the credentials to connect.
+- Keep the lock state authenticated as part of the encrypted profile metadata. Ensure import/export preserves it. Prevent ordinary UI edit/export actions for locked profiles.
+- Apply FLAG_SECURE to sensitive profile screens where appropriate, but explain that this is a deterrent and cannot prevent all capture methods (for example, external cameras or compromised devices).
+- A portable locked profile that works on another phone must use a portable key-wrapping design. Do not bind it to the exporting device at the same time.
+
+Device binding and expiry:
+- Device binding is a separate opt-in mode and is incompatible with cross-device portability. Bind to a random per-install/device identifier protected by Keystore-backed storage; do not use the Keystore key material itself as an identifier.
+- Explain that reinstall, factory reset, key invalidation or device migration may invalidate a bound profile.
+- Expiry checks must run before every connection and import. Store expiry in authenticated metadata. Explain that client-side expiry depends on the device clock and can be bypassed by a user who controls the device. Do not claim tamper-proof time enforcement while offline.
+- Define UTC timestamp handling, time-zone display, clock rollback behavior and expired-config error text.
+
+VPN SERVICE, NOTIFICATIONS AND ANDROID COMPATIBILITY
+- Implement the VpnService foreground-service lifecycle according to the Android versions actually targeted. Verify current Android documentation for foreground-service types, permissions, notification requirements and VPN-specific exemptions before writing the manifest.
+- Do not blindly declare `specialUse` or any other foreground-service type. Use the type and subtype required and permitted for this VPN implementation and target SDK; document the rationale and any Play Console declaration/review requirement.
+- Declare only required permissions. Request notification permission on Android versions that require it and handle denial without crashing. The VPN's required foreground notification must still be handled according to platform rules.
+- Use a monochrome notification small icon. Android's system VPN key/status indicator is managed by the OS.
+- Request VPN authorization through VpnService.prepare() and handle approval, denial and revocation.
+- Reconcile UI state with the actual service and OS VPN state after app process recreation. Never infer "Connected" solely from a saved preference.
+- Provide an action that opens the appropriate Android VPN settings screen when supported. Explain that Always-on VPN and "Block connections without VPN" are OS-controlled settings and may vary by device/OS.
+- Do not promise an in-app kill switch can override Android routing behavior. Fail closed during tunnel failure where technically possible, and document the exact behavior.
+- Offer battery-optimization guidance as optional and explain the trade-off. Do not repeatedly nag the user.
+- Handle Android background-start restrictions and foreground-service start failures with clear UI messages.
+
+THEMES, ACCESSIBILITY AND UX
+- Themes: Dark, Light/White and AMOLED black with blue accents.
+- Persist theme selection with DataStore and apply changes immediately.
+- Professional, clean, consistent Material 3 UI. Avoid generic template styling and excessive gradients.
+- Add restrained animations for connect-state transitions, button press feedback and graph updates. Respect system reduced-motion settings.
+- Support screen readers, content descriptions, scalable font sizes, adequate contrast, touch targets and landscape/small-screen layouts.
+- Provide confirmation for destructive actions and clear empty/loading/error states.
+
+PRIVACY AND SECURITY
+- No analytics, advertising, crash-reporting or tracking SDKs.
+- No telemetry or remote config. The app should contact only the selected VPN endpoint and explicitly user-requested health-check endpoint, plus any protocol-required service. Document every network destination.
+- Use secure TLS defaults and modern cryptographic APIs. Do not invent custom cryptography.
+- Add dependency/license review and basic static analysis. Keep secrets out of Git, build logs and CI artifacts.
+- Add a privacy policy draft describing local storage, network behavior, logs, diagnostics and data sharing. Do not claim "fully offline" because VPN connections and health checks require network access.
+
+TESTING AND ACCEPTANCE CRITERIA
+Provide automated unit tests and integration/manual test instructions for:
+- Config parsing, schema validation and migration.
+- AES-GCM encryption/decryption, wrong passphrase, tamper detection and file bounds.
+- SOCKS5 CONNECT success/failure, malformed requests, domain names, IPv4/IPv6, concurrency and disconnect cleanup.
+- SSH authentication success/failure, host-key verification and channel lifecycle.
+- TLS certificate validation, hostname mismatch and handshake failure.
+- State-machine transitions, rapid taps, reconnect backoff and network handover.
+- Service start/stop, VPN permission denial/revocation and process recreation.
+- DNS routing, IPv4/IPv6 leak behavior and UDP capability.
+- Stats accounting, retention and missing-sample behavior.
+- Locked-profile UI masking and diagnostic redaction.
+- Release build and signing workflow.
+
+A feature is not complete merely because it compiles. Maintain a feature verification table with:
+- Feature
+- Implementation/library
+- Automated test
+- Manual test endpoint/device
+- Result: Pass / Fail / Not tested
+- Known limitation
+
+GITHUB ACTIONS AND RELEASE
+- Add CI for pull requests and pushes: Gradle validation, unit tests, lint/static checks and assembleDebug.
+- Add a separate release workflow triggered manually or by a version tag.
+- Store signing keystore (base64), alias, store password and key password only in GitHub Actions secrets. Never print secrets or write them into source control.
+- If signing secrets are missing, do not silently label a debug APK as a release. Either fail the signed-release job with a clear message or publish a clearly named debug artifact in a separate job.
+- Verify the signed APK with apksigner and report package name, version, version code, min/target SDK, ABIs and SHA-256 checksum.
+- Upload the APK as a workflow artifact and optionally attach it to a GitHub Release when tag-triggered.
+- Pin GitHub Actions by full commit SHA where practical. Set least-privilege workflow permissions.
+- Include Gradle dependency caching without compromising reproducibility.
+
+README AND DOCUMENTATION
+Include:
+- App overview and feature status.
+- Exact prerequisites and build commands.
+- Project architecture and dependency decision record.
+- How to configure an SSH server and any required compatible proxy/TLS endpoint.
+- Clear explanation of payload prelude versus SSH-over-TLS, including server-side requirements and certificate validation.
+- Supported protocols and a TCP/UDP/IPv4/IPv6/DNS capability matrix.
+- Import/export file format, passphrase handling, locked-profile limitations, device binding and expiry limitations.
+- How to create a signing keystore, add GitHub secrets, run CI/release workflows, download and install the APK, and verify its checksum/signature.
+- DNS/IPv6 leak test procedure and known limitations.
+- Battery, Android background execution and force-stop limitations.
+- Third-party notices and privacy policy.
+- Troubleshooting guide with safe, redacted diagnostic examples.
+
+FINAL DELIVERY REQUIREMENTS
+- Deliver all source files and workflow files, not just snippets.
+- Do not claim any protocol or feature is working until it has been built and tested against a compatible endpoint.
+- At completion, provide a concise release report: build result, test result, APK artifact location, signature/checksum verification, supported features, unsupported features and known limitations.
+- If any requirement conflicts with Android platform rules, library capabilities, security guarantees or the selected server setup, explain the conflict and propose the safest implementable alternative before proceeding.

@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">SSH VPN</string>
+    <string name="vpn_notification_channel_name">VPN Connection</string>
+    <string name="vpn_notification_channel_desc">Shows the active SSH VPN tunnel status and disconnect action.</string>
+    <string name="vpn_notification_title_connecting">SSH VPN — Connecting</string>
+    <string name="vpn_notification_title_connected">SSH VPN — Connected</string>
+    <string name="vpn_notification_title_degraded">SSH VPN — Degraded</string>
+    <string name="vpn_notification_title_reconnecting">SSH VPN — Reconnecting</string>
+    <string name="vpn_notification_action_disconnect">Disconnect</string>
+    <string name="vpn_notification_action_retry">Retry</string>
+</resources>

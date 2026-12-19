@@ -1,0 +1,6 @@
+{
+  "name": "SSH VPN",
+  "description": "Production-grade SSH TCP VPN client with encrypted local profiles, SOCKS5 bridge, live throughput graphs, diagnostics, and adaptive Material 3 themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
