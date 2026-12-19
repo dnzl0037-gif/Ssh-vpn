@@ -56,10 +56,18 @@ class ProtectedSocketFactory(
         // override the Edge server port when proxyHost is empty.
         val configuredProxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }
         val useConfiguredProxy = method.usesProxy && configuredProxyHost != null
-        val connectHost = if (useConfiguredProxy) configuredProxyHost!! else host.trim()
-        val connectPort = if (
-            useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535
-        ) config.proxyPort else port
+        val edgeMode = config.resolvedMode == ConnectionMode.EDGE_SSH
+        // Edge endpoint (TCP/TLS) is distinct from the SSH destination carried inside CONNECT.
+        val edgeEndpointHost = config.host.trim().ifEmpty { host.trim() }
+        val edgeEndpointPort = config.port.takeIf { it in 1..65535 } ?: port
+        val connectHost = if (useConfiguredProxy) configuredProxyHost!! else if (edgeMode) edgeEndpointHost else host.trim()
+        val connectPort = if (useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
+            config.proxyPort
+        } else if (edgeMode) {
+            edgeEndpointPort
+        } else {
+            port
+        }
 
         val (wsHost, embeddedPath) = resolveWsHostAndPath(config, connectHost)
         val sniHost = resolveSniHost(config, connectHost, wsHost)
