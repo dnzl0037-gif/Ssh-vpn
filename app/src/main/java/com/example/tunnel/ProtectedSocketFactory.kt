@@ -180,12 +180,16 @@ class ProtectedSocketFactory(
     }
 
     private fun resolveEffectiveMethod(): SshConnectionMethod {
-        val explicit = config.resolvedMethod
-        if (config.resolvedMode == ConnectionMode.EDGE_SSH && explicit == SshConnectionMethod.DIRECT) {
-            // Edge SSH is an HTTP CONNECT tunnel (optionally inside TLS), never a WebSocket upgrade.
-            return if (config.tlsEnabled) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
+        if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
+            // Force Edge SSH onto HTTP CONNECT for every profile, including old imports
+            // that still store websocket/websocket-tls as their connection method.
+            return if (config.effectiveTlsEnabled) {
+                SshConnectionMethod.TLS_PROXY
+            } else {
+                SshConnectionMethod.HTTP_PROXY
+            }
         }
-        return explicit
+        return config.resolvedMethod
     }
 
     private fun wrapWithTls(rawSocket: Socket, host: String, port: Int, sniHost: String): SSLSocket {
@@ -238,8 +242,6 @@ class ProtectedSocketFactory(
     }
 
     companion object {
-        internal val EDGE_WS_FALLBACK_PATHS = listOf("/", "/ws", "/ssh", "/ssh-ws")
-
         private val SCHEME_PREFIX_REGEX = Regex("^(https?|wss?)://", RegexOption.IGNORE_CASE)
 
         internal fun normalizeHostEntry(raw: String?): Pair<String?, String?> {
@@ -290,12 +292,8 @@ class ProtectedSocketFactory(
             if (configuredPath != null && configuredPath != "/") {
                 return listOf(configuredPath)
             }
-            if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
-                val ordered = ArrayList<String>(EDGE_WS_FALLBACK_PATHS.size + 1)
-                if (embeddedPath != null) ordered += embeddedPath
-                ordered += EDGE_WS_FALLBACK_PATHS
-                return ordered.distinct()
-            }
+            // WebSocket path handling belongs only to regular SSH WebSocket profiles.
+            // Edge SSH is forced through HTTP CONNECT before this helper can be reached.
             return listOfNotNull(embeddedPath, configuredPath ?: "/").distinct().take(1)
         }
     }
