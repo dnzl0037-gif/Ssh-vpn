@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import org.junit.Rule
 import org.junit.Test
@@ -20,7 +21,7 @@ class MainActivitySmokeTest {
     @Test
     fun launchesAndNavigatesTabsAndModeEditors() {
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("home_mode_badge").performClick()
+        composeRule.onNodeWithTag("home_mode_badge").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("connection_mode_list")
             .performScrollToNode(hasTestTag("mode_card_xray"))
@@ -46,7 +47,7 @@ class MainActivitySmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("open_about_card").performClick()
+        composeRule.onNodeWithTag("open_about_card").performScrollTo().performClick()
         composeRule.waitForIdle()
     }
 }
