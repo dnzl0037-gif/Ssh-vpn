@@ -50,6 +50,62 @@ class ProtectedSocketFactoryTest {
         }
     }
     @Test
+    fun edgeSshUsesHttpConnectAndIndependentHttpHostWithoutWebSocketUpgrade() {
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val received = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
+        val serverThread = Thread {
+            server.accept().use { accepted ->
+                val reader = java.io.BufferedReader(
+                    java.io.InputStreamReader(accepted.getInputStream(), Charsets.US_ASCII)
+                )
+                val lines = mutableListOf<String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    lines += line
+                    if (line.isEmpty()) break
+                }
+                received.set(lines)
+                accepted.getOutputStream().apply {
+                    write("HTTP/1.1 200 Connection established\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+            }
+        }
+        serverThread.start()
+
+        try {
+            val factory = ProtectedSocketFactory(
+                config = SshProfileConfig(
+                    host = "aedrjournal.org",
+                    port = 443,
+                    tlsEnabled = false,
+                    wsHostHeader = "scdn.onessh.net",
+                    connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                    connectionMethod = SshConnectionMethod.DIRECT.wireType,
+                    proxyHost = "127.0.0.1",
+                    proxyPort = server.localPort,
+                    sshUsername = "test",
+                    sshPassword = "pw"
+                ),
+                protectSocket = { true },
+                isLocked = false
+            )
+
+            factory.createSocket("aedrjournal.org", 443).close()
+            serverThread.join(3000)
+
+            val request = received.get()
+            assertTrue(request.firstOrNull() == "CONNECT aedrjournal.org:443 HTTP/1.1")
+            assertTrue(request.any { it == "Host: scdn.onessh.net" })
+            assertFalse(request.any { it.startsWith("Upgrade:", ignoreCase = true) })
+            assertFalse(request.any { it.contains("websocket", ignoreCase = true) })
+        } finally {
+            server.close()
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
     fun edgeSshKeepsTlsSniAndHttpHostIndependent() {
         val config = SshProfileConfig(
             host = "aedrjournal.org",
@@ -57,36 +113,9 @@ class ProtectedSocketFactoryTest {
             tlsEnabled = true,
             tlsServerName = "aedrjournal.org",
             wsHostHeader = "scdn.onessh.net",
-            wsPath = "/edge",
             separateSniHost = true,
             connectionMode = ConnectionMode.EDGE_SSH.wireType,
-            connectionMethod = SshConnectionMethod.WEBSOCKET_TLS.wireType,
-            sshUsername = "test",
-            sshPassword = "pw"
-        )
-
-        val (httpHost, embeddedPath) =
-            ProtectedSocketFactory.resolveWsHostAndPath(config, config.host)
-        val tlsSni =
-            ProtectedSocketFactory.resolveSniHost(config, config.host, httpHost)
-        val paths = ProtectedSocketFactory.resolveCandidateWsPaths(config, embeddedPath)
-
-        assertEquals("scdn.onessh.net", httpHost)
-        assertEquals("aedrjournal.org", tlsSni)
-        assertEquals(listOf("/edge"), paths)
-    }
-
-    @Test
-    fun edgeSshHonorsExplicitHostAndSniEvenWhenBypassSwitchIsOff() {
-        val config = SshProfileConfig(
-            host = "aedrjournal.org",
-            port = 443,
-            tlsEnabled = true,
-            tlsServerName = "aedrjournal.org",
-            wsHostHeader = "scdn.onessh.net",
-            separateSniHost = false,
-            connectionMode = ConnectionMode.EDGE_SSH.wireType,
-            connectionMethod = SshConnectionMethod.WEBSOCKET_TLS.wireType,
+            connectionMethod = SshConnectionMethod.TLS_PROXY.wireType,
             sshUsername = "test",
             sshPassword = "pw"
         )
