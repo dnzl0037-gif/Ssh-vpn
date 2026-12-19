@@ -55,7 +55,7 @@ class ProtectedSocketFactory(
         val connectHost = if (method.usesProxy && !config.proxyHost.isNullOrBlank()) {
             config.proxyHost.trim()
         } else {
-            host
+            host.trim()
         }
         val connectPort = if (method.usesProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
             config.proxyPort
@@ -63,6 +63,82 @@ class ProtectedSocketFactory(
             port
         }
 
+        val (wsHost, embeddedPath) = resolveWsHostAndPath(config, connectHost)
+        val sniHost = resolveSniHost(config, connectHost, wsHost)
+
+        if (!method.usesWebSocket) {
+            val transportSocket = openProtectedTransport(connectHost, connectPort, host, port, method, sniHost, timeoutMs)
+            transportSocket.soTimeout = 0
+            return transportSocket
+        }
+
+        val candidatePaths = resolveCandidateWsPaths(config, embeddedPath)
+        val attemptedPaths = mutableListOf<String>()
+        var lastNotFound: WebSocketRejectedException? = null
+
+        for (candidatePath in candidatePaths) {
+            attemptedPaths += candidatePath
+            val transportSocket = openProtectedTransport(connectHost, connectPort, host, port, method, sniHost, timeoutMs)
+            try {
+                val wsSocket = WebSocketTunnelSocket.upgrade(transportSocket, candidatePath, wsHost)
+                wsSocket.soTimeout = 0
+                val fallbackNote = if (attemptedPaths.size > 1) " (after 404 on ${attemptedPaths.dropLast(1).joinToString()})" else ""
+                AppLogger.logProfileEvent(
+                    LogSeverity.INFO,
+                    "WS",
+                    isLocked,
+                    "$connectHost:$connectPort",
+                    "WebSocket upgrade completed (path=$candidatePath, host=$wsHost)$fallbackNote."
+                )
+                return wsSocket
+            } catch (e: WebSocketRejectedException) {
+                runCatching { transportSocket.close() }
+                if (e.isNotFound && candidatePath != candidatePaths.last()) {
+                    lastNotFound = e
+                    AppLogger.logProfileEvent(
+                        LogSeverity.WARN,
+                        "WS",
+                        isLocked,
+                        "$connectHost:$connectPort",
+                        "WebSocket path $candidatePath returned 404 for Host=$wsHost; trying next fallback path."
+                    )
+                    continue
+                }
+                if (e.isNotFound) {
+                    val tried = attemptedPaths.joinToString(", ")
+                    throw WebSocketRejectedException(
+                        statusLine = e.statusLine,
+                        path = candidatePath,
+                        hostHeader = wsHost,
+                        message = "WebSocket upgrade rejected (${e.statusLine}) for Host=$wsHost, SNI=$sniHost (tried $tried). Verify Edge Host/SNI or server WebSocket path."
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                runCatching { transportSocket.close() }
+                if (e is IOException) throw e
+                throw IOException("Failed to establish protected WebSocket socket: ${e.message}", e)
+            }
+        }
+
+        val fallback = lastNotFound
+        throw WebSocketRejectedException(
+            statusLine = fallback?.statusLine ?: "HTTP/1.1 404 Not Found",
+            path = attemptedPaths.lastOrNull() ?: "/",
+            hostHeader = wsHost,
+            message = "WebSocket upgrade rejected (HTTP/1.1 404 Not Found) for Host=$wsHost, SNI=$sniHost (tried ${attemptedPaths.joinToString(", ")}). Verify Edge Host/SNI or server WebSocket path."
+        )
+    }
+
+    private fun openProtectedTransport(
+        connectHost: String,
+        connectPort: Int,
+        originalHost: String,
+        originalPort: Int,
+        method: SshConnectionMethod,
+        sniHost: String,
+        timeoutMs: Int
+    ): Socket {
         val rawSocket = Socket()
         try {
             // Allocate the underlying OS socket FD before calling VpnService.protect().
@@ -81,35 +157,20 @@ class ProtectedSocketFactory(
             }
             rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
 
-            var transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
-                wrapWithTls(rawSocket, connectHost, connectPort)
+            val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
+                wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
             } else {
                 rawSocket
             }
 
             if (method.usesProxy) {
-                performHttpProxyHandshake(transportSocket, host, port)
+                performHttpProxyHandshake(transportSocket, originalHost, originalPort)
             } else if (config.customPayloadEnabled && !config.payloadHost.isNullOrEmpty()) {
-                sendBoundedPrelude(transportSocket, config.payloadHost, host, port)
+                sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
             } else if (!config.payloadHost.isNullOrEmpty() && !method.usesWebSocket) {
-                sendBoundedPrelude(transportSocket, config.payloadHost, host, port)
+                sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
             }
 
-            if (method.usesWebSocket) {
-                val wsPath = config.wsPath?.takeIf { it.isNotBlank() } ?: "/"
-                val wsHost = config.wsHostHeader?.takeIf { it.isNotBlank() } ?: host
-                transportSocket = WebSocketTunnelSocket.upgrade(transportSocket, wsPath, wsHost)
-                AppLogger.logProfileEvent(
-                    LogSeverity.INFO,
-                    "WS",
-                    isLocked,
-                    "$connectHost:$connectPort",
-                    "WebSocket upgrade completed (path=$wsPath)."
-                )
-            }
-
-            // Reset read timeout so idle SSH keep-alives govern
-            transportSocket.soTimeout = 0
             return transportSocket
         } catch (e: Exception) {
             runCatching { rawSocket.close() }
@@ -126,8 +187,7 @@ class ProtectedSocketFactory(
         return explicit
     }
 
-    private fun wrapWithTls(rawSocket: Socket, host: String, port: Int): SSLSocket {
-        val sniHost = config.tlsServerName?.takeIf { it.isNotBlank() } ?: host
+    private fun wrapWithTls(rawSocket: Socket, host: String, port: Int, sniHost: String): SSLSocket {
         val certPin = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() }
         val tlsVersion = TlsVersionOption.fromWireType(config.tlsVersion)
         val alpn = AlpnOption.fromWireType(config.alpn)
@@ -174,6 +234,69 @@ class ProtectedSocketFactory(
             "TLS handshake completed (${sslSocket.session.protocol}${if (certPin != null) ", pinned" else ""})."
         )
         return sslSocket
+    }
+
+    companion object {
+        internal val EDGE_WS_FALLBACK_PATHS = listOf("/", "/ws", "/ssh", "/ssh-ws")
+
+        private val SCHEME_PREFIX_REGEX = Regex("^(https?|wss?)://", RegexOption.IGNORE_CASE)
+
+        internal fun normalizeHostEntry(raw: String?): Pair<String?, String?> {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
+            val withoutScheme = SCHEME_PREFIX_REGEX.replace(trimmed, "")
+            val slashIdx = withoutScheme.indexOf('/')
+            val hostPart = (if (slashIdx >= 0) withoutScheme.substring(0, slashIdx) else withoutScheme).trim()
+            val pathPart = if (slashIdx >= 0) {
+                withoutScheme.substring(slashIdx).trim().takeIf { it.length > 1 && it.startsWith("/") }
+            } else {
+                null
+            }
+            return hostPart.takeIf { it.isNotEmpty() } to pathPart
+        }
+
+        internal fun resolveWsHostAndPath(config: SshProfileConfig, connectHost: String): Pair<String, String?> {
+            val (explicitHost, embeddedPath) = normalizeHostEntry(config.wsHostHeader)
+            if (explicitHost != null) {
+                return explicitHost to embeddedPath
+            }
+            val (normalizedSni, _) = normalizeHostEntry(config.tlsServerName)
+            return if (normalizedSni != null &&
+                config.resolvedMode == ConnectionMode.EDGE_SSH &&
+                (!config.separateSniHost || ProfileValidator.isValidIpv4(connectHost))
+            ) {
+                normalizedSni to null
+            } else {
+                connectHost to null
+            }
+        }
+
+        internal fun resolveSniHost(config: SshProfileConfig, connectHost: String, wsHost: String): String {
+            val (explicitSni, _) = normalizeHostEntry(config.tlsServerName)
+            if (explicitSni != null) return explicitSni
+            if (config.resolvedMode == ConnectionMode.EDGE_SSH &&
+                !config.separateSniHost &&
+                ProfileValidator.isValidEndpointHost(wsHost)
+            ) {
+                return wsHost
+            }
+            return connectHost
+        }
+
+        internal fun resolveCandidateWsPaths(config: SshProfileConfig, embeddedPath: String?): List<String> {
+            val configuredPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("/")) it else "/$it"
+            }
+            if (configuredPath != null && configuredPath != "/") {
+                return listOf(configuredPath)
+            }
+            if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
+                val ordered = ArrayList<String>(EDGE_WS_FALLBACK_PATHS.size + 1)
+                if (embeddedPath != null) ordered += embeddedPath
+                ordered += EDGE_WS_FALLBACK_PATHS
+                return ordered.distinct()
+            }
+            return listOfNotNull(embeddedPath, configuredPath ?: "/").distinct().take(1)
+        }
     }
 
     private fun buildSslSocketFactory(certPin: String?, allowInsecureWithPin: Boolean): SSLSocketFactory {

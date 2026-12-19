@@ -316,10 +316,35 @@ class WebSocketTunnelSocket(
             var prev1 = 0
             while (headerBytes.size() < MAX_HEADER_BYTES) {
                 val b = bufferedIn.read()
-                if (b == -1) throw IOException("Server closed connection during WebSocket upgrade.")
+                if (b == -1) {
+                    val partial = headerBytes.toString(StandardCharsets.US_ASCII.name())
+                        .substringBefore("\r\n")
+                        .trim()
+                    if (partial.startsWith("SSH-")) {
+                        throw WebSocketRejectedException(
+                            statusLine = partial,
+                            path = safePath,
+                            hostHeader = hostHeader,
+                            message = "Server answered with raw SSH banner ($partial) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
+                        )
+                    }
+                    throw IOException("Server closed connection during WebSocket upgrade.")
+                }
                 headerBytes.write(b)
-                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
-                    break
+                if (prev1 == '\r'.code && b == '\n'.code) {
+                    val current = headerBytes.toString(StandardCharsets.US_ASCII.name())
+                    if (current.startsWith("SSH-")) {
+                        val banner = current.substringBefore("\r\n").trim()
+                        throw WebSocketRejectedException(
+                            statusLine = banner,
+                            path = safePath,
+                            hostHeader = hostHeader,
+                            message = "Server answered with raw SSH banner ($banner) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
+                        )
+                    }
+                    if (prev3 == '\r'.code && prev2 == '\n'.code) {
+                        break
+                    }
                 }
                 prev3 = prev2
                 prev2 = prev1
@@ -330,7 +355,17 @@ class WebSocketTunnelSocket(
             val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
             val statusLine = lines.firstOrNull() ?: throw IOException("Empty WebSocket upgrade response.")
             if (!statusLine.contains(" 101")) {
-                throw IOException("WebSocket upgrade rejected: $statusLine")
+                val message = if (statusLine.startsWith("SSH-")) {
+                    "Server answered with raw SSH banner ($statusLine) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
+                } else {
+                    "WebSocket upgrade rejected: $statusLine (Host=$hostHeader, path=$safePath)"
+                }
+                throw WebSocketRejectedException(
+                    statusLine = statusLine,
+                    path = safePath,
+                    hostHeader = hostHeader,
+                    message = message
+                )
             }
 
             val acceptHeader = lines.drop(1)
@@ -345,4 +380,14 @@ class WebSocketTunnelSocket(
             return WebSocketTunnelSocket(socket, bufferedIn)
         }
     }
+}
+
+class WebSocketRejectedException(
+    val statusLine: String,
+    val path: String,
+    val hostHeader: String,
+    message: String
+) : IOException(message) {
+    val isNotFound: Boolean
+        get() = statusLine.contains(" 404") || statusLine.startsWith("404")
 }

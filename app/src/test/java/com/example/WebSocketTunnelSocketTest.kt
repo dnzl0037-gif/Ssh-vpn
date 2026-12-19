@@ -1,9 +1,17 @@
 package com.example
 
+import com.example.config.ConnectionMode
+import com.example.config.ProtocolType
+import com.example.config.SshConnectionMethod
+import com.example.config.SshProfileConfig
+import com.example.tunnel.ProtectedSocketFactory
+import com.example.tunnel.WebSocketRejectedException
 import com.example.tunnel.WebSocketTunnelSocket
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -35,10 +43,7 @@ class WebSocketTunnelSocketTest {
                     .substringAfter(":").trim()
                 val key = lines.first { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }
                     .substringAfter(":").trim()
-                val accept = Base64.getEncoder().encodeToString(
-                    MessageDigest.getInstance("SHA-1")
-                        .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(StandardCharsets.US_ASCII))
-                )
+                val accept = computeAccept(key)
                 val resp = "HTTP/1.1 101 Switching Protocols\r\n" +
                     "Upgrade: websocket\r\n" +
                     "Connection: Upgrade\r\n" +
@@ -83,6 +88,187 @@ class WebSocketTunnelSocketTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun throwsTypedNotFoundExceptionWithHostAndPath() {
+        val executor = Executors.newSingleThreadExecutor()
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val serverFuture = executor.submit {
+            server.accept().use { client ->
+                readHeaders(client.getInputStream())
+                client.getOutputStream().write(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                        .toByteArray(StandardCharsets.US_ASCII)
+                )
+                client.getOutputStream().flush()
+            }
+        }
+
+        try {
+            Socket(InetAddress.getLoopbackAddress(), port).use { raw ->
+                try {
+                    WebSocketTunnelSocket.upgrade(raw, "/", "edge.example.com")
+                    fail("Expected WebSocketRejectedException")
+                } catch (e: WebSocketRejectedException) {
+                    assertTrue(e.isNotFound)
+                    assertEquals("/", e.path)
+                    assertEquals("edge.example.com", e.hostHeader)
+                    assertTrue(e.message!!.contains("edge.example.com"))
+                    assertTrue(e.message!!.contains("path=/"))
+                }
+            }
+            serverFuture.get()
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun detectsRawSshBannerOnWebSocketUpgrade() {
+        val executor = Executors.newSingleThreadExecutor()
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val serverFuture = executor.submit {
+            server.accept().use { client ->
+                client.getOutputStream().write(
+                    "SSH-2.0-OpenSSH_9.6\r\n".toByteArray(StandardCharsets.US_ASCII)
+                )
+                client.getOutputStream().flush()
+            }
+        }
+
+        try {
+            Socket(InetAddress.getLoopbackAddress(), port).use { raw ->
+                try {
+                    WebSocketTunnelSocket.upgrade(raw, "/", "edge.example.com")
+                    fail("Expected WebSocketRejectedException")
+                } catch (e: WebSocketRejectedException) {
+                    assertFalse(e.isNotFound)
+                    assertTrue(e.message!!.contains("raw SSH banner"))
+                }
+            }
+            serverFuture.get()
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun edgeSshFallsBackFromRoot404ToWsPath() {
+        val executor = Executors.newSingleThreadExecutor()
+        val server = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val requestedPaths = mutableListOf<String>()
+        val requestedHosts = mutableListOf<String>()
+
+        val serverFuture = executor.submit {
+            // Connection 1: / -> 404
+            server.accept().use { client ->
+                val headerText = readHeaders(client.getInputStream())
+                val lines = headerText.split("\r\n")
+                requestedPaths += lines.first().split(" ")[1]
+                requestedHosts += lines.first { it.startsWith("Host:", ignoreCase = true) }
+                    .substringAfter(":").trim()
+                client.getOutputStream().write(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                        .toByteArray(StandardCharsets.US_ASCII)
+                )
+                client.getOutputStream().flush()
+            }
+            // Connection 2: /ws -> 101
+            server.accept().use { client ->
+                val headerText = readHeaders(client.getInputStream())
+                val lines = headerText.split("\r\n")
+                requestedPaths += lines.first().split(" ")[1]
+                requestedHosts += lines.first { it.startsWith("Host:", ignoreCase = true) }
+                    .substringAfter(":").trim()
+                val key = lines.first { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }
+                    .substringAfter(":").trim()
+                val resp = "HTTP/1.1 101 Switching Protocols\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    "Sec-WebSocket-Accept: ${computeAccept(key)}\r\n\r\n"
+                client.getOutputStream().write(resp.toByteArray(StandardCharsets.US_ASCII))
+                client.getOutputStream().flush()
+            }
+        }
+
+        try {
+            val config = SshProfileConfig(
+                type = ProtocolType.SSH_TCP.wireType,
+                connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
+                host = "127.0.0.1",
+                port = port,
+                sshUsername = "user",
+                sshPassword = "pw",
+                tlsEnabled = false,
+                wsPath = "/",
+                wsHostHeader = "edge.example.com"
+            )
+            val factory = ProtectedSocketFactory(
+                config = config,
+                protectSocket = { true },
+                isLocked = false
+            )
+            val socket = factory.createSocket("127.0.0.1", port)
+            socket.close()
+            serverFuture.get()
+
+            assertEquals(listOf("/", "/ws"), requestedPaths)
+            assertEquals(listOf("edge.example.com", "edge.example.com"), requestedHosts)
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun normalizesEdgeHostAndSniAlignment() {
+        // Bug host IP + SNI filled, Host blank -> Host falls back to SNI even with Bypass on
+        val ipWithSni = SshProfileConfig(
+            type = ProtocolType.SSH_TLS.wireType,
+            connectionMode = ConnectionMode.EDGE_SSH.wireType,
+            connectionMethod = SshConnectionMethod.WEBSOCKET_TLS.wireType,
+            host = "104.21.1.2",
+            port = 443,
+            tlsEnabled = true,
+            tlsServerName = "HTTPS://vpn.example.com/",
+            wsHostHeader = null,
+            separateSniHost = true
+        )
+        val (resolvedHost, embeddedPath) = ProtectedSocketFactory.resolveWsHostAndPath(ipWithSni, "104.21.1.2")
+        assertEquals("vpn.example.com", resolvedHost)
+        assertEquals(null, embeddedPath)
+
+        // Scheme + embedded path in Host field extracted cleanly
+        val withPathInHost = ipWithSni.copy(
+            wsHostHeader = "https://cdn.example.com/custom-ws",
+            tlsServerName = null,
+            separateSniHost = false
+        )
+        val (host2, path2) = ProtectedSocketFactory.resolveWsHostAndPath(withPathInHost, "104.21.1.2")
+        assertEquals("cdn.example.com", host2)
+        assertEquals("/custom-ws", path2)
+        assertEquals("cdn.example.com", ProtectedSocketFactory.resolveSniHost(withPathInHost, "104.21.1.2", host2))
+        assertEquals(
+            listOf("/custom-ws", "/", "/ws", "/ssh", "/ssh-ws"),
+            ProtectedSocketFactory.resolveCandidateWsPaths(withPathInHost, path2)
+        )
+
+        // Bypass ON preserves separation when SNI is blank
+        val bypassOn = withPathInHost.copy(separateSniHost = true)
+        assertEquals("104.21.1.2", ProtectedSocketFactory.resolveSniHost(bypassOn, "104.21.1.2", host2))
+    }
+
+    private fun computeAccept(key: String): String =
+        Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-1")
+                .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(StandardCharsets.US_ASCII))
+        )
 
     private fun readHeaders(input: InputStream): String {
         val baos = ByteArrayOutputStream()
