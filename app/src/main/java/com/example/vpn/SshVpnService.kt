@@ -587,7 +587,16 @@ class SshVpnService : VpnService() {
                 return active
             }
         }
-        return null
+
+        // If Android reports the VPN as active, fall back to another available
+        // internet-capable non-VPN network (for example Wi-Fi or mobile data).
+        return cm.allNetworks.firstOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
     }
 
     private fun registerNetworkMonitor() {
