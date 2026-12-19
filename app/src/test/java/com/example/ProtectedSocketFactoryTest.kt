@@ -66,7 +66,7 @@ class ProtectedSocketFactoryTest {
                 }
                 received.set(lines)
                 accepted.getOutputStream().apply {
-                    write("HTTP/1.1 200 Connection established\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+                    write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.US_ASCII))
                     flush()
                 }
             }
@@ -146,7 +146,7 @@ class ProtectedSocketFactoryTest {
                 }
                 receivedRequest.set(firstLine == "CONNECT 127.0.0.1:${server.localPort} HTTP/1.1")
                 accepted.getOutputStream().apply {
-                    write("HTTP/1.1 200 Connection established\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+                    write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.US_ASCII))
                     flush()
                 }
             }
