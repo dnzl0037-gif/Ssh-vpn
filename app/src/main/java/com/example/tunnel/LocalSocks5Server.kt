@@ -198,10 +198,10 @@ class LocalSocks5Server(
                 val read = source.read(buffer)
                 if (read <= 0) break
                 dest.write(buffer, 0, read)
+                onBytes(read.toLong())
                 if (source.available() == 0) {
                     dest.flush()
                 }
-                onBytes(read.toLong())
             }
         } catch (_: IOException) {
             // Normal teardown or reset

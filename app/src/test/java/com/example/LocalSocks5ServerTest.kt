@@ -60,7 +60,14 @@ class LocalSocks5ServerTest {
                 inp.readFully(respBuf)
                 assertArrayEquals(mockReply, respBuf)
                 assertEquals("example.com:443", capturedDest.toString())
-                assertTrue(dl.get() >= mockReply.size.toLong())
+                val deadlineMs = System.currentTimeMillis() + 2_000L
+                while (dl.get() < mockReply.size.toLong() && System.currentTimeMillis() < deadlineMs) {
+                    Thread.sleep(10)
+                }
+                assertTrue(
+                    "Expected downloaded bytes >= ${mockReply.size}, got ${dl.get()}",
+                    dl.get() >= mockReply.size.toLong()
+                )
             }
         } finally {
             server.close()
