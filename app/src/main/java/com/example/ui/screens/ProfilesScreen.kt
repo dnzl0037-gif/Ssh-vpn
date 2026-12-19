@@ -1,10 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,18 +17,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.Share
@@ -42,20 +36,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,43 +54,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.config.ProfileValidator
-import com.example.config.ProtocolType
-import com.example.config.SshProfileConfig
+import com.example.cloud.CloudConfigRecord
+import com.example.cloud.CloudExportResult
 import com.example.config.StoredProfile
-import com.example.config.ValidationResult
 import com.example.ui.FormatUtils
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalVpnColors
 
 @Composable
 fun ProfilesScreen(
     profiles: List<StoredProfile>,
     selectedProfileId: String?,
-    exportedBundleText: String?,
-    pendingImportText: String?,
+    pendingImportFileName: String?,
+    cloudSignedIn: Boolean,
+    cloudBusy: Boolean,
+    cloudExportResult: CloudExportResult?,
+    cloudPassphrasePromptLabel: String?,
+    cloudExports: List<CloudConfigRecord>,
+    hardwareId: String,
+    onCopyHardwareId: (String) -> Unit,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onSignOutCloud: () -> Unit,
     onSelect: (String) -> Unit,
     onConnectProfile: (String) -> Unit,
     onOpenModePicker: () -> Unit,
     onEditProfile: (StoredProfile) -> Unit,
     onDuplicate: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onExport: (String, String, Boolean, Boolean, Long?) -> Unit,
+    onClearAllProfiles: () -> Unit,
+    onExportCloud: (String, String, Boolean, List<String>, String, Long?, Boolean, String?) -> Unit,
+    onExportSshFile: (String, String, Boolean, List<String>, Boolean, Long?, String?) -> Unit,
     onClearExported: () -> Unit,
-    onImportBundle: (String, String, () -> Unit) -> Unit,
-    onPickImportFile: () -> Unit,
+    onPickSshFile: () -> Unit,
+    onImportSshFile: (String, () -> Unit) -> Unit,
+    onImportCloudCode: (String, String, () -> Unit) -> Unit,
+    onDeleteCloudExport: (String) -> Unit,
     onClearPendingImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val vpnColors = LocalVpnColors.current
-    var showImport by remember(pendingImportText) { mutableStateOf(pendingImportText != null) }
+    var showImport by remember(pendingImportFileName) { mutableStateOf(pendingImportFileName != null) }
+    var showMyCloud by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
     var exportTarget by remember { mutableStateOf<StoredProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<StoredProfile?>(null) }
 
@@ -123,15 +123,15 @@ fun ProfilesScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Encrypted at rest via Android Keystore (AES-256-GCM)",
+                            text = "Keystore encrypted • .ssh & Cloud Config",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = onOpenModePicker,
                             modifier = Modifier.testTag("open_modes_button")
@@ -145,6 +145,71 @@ fun ProfilesScreen(
                             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Import")
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.testTag("profiles_more_menu_button")
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More profile options")
+                            }
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false }
+                            ) {
+                                val exportable = profiles.firstOrNull { it.id == selectedProfileId && !it.isReExportBlocked }
+                                    ?: profiles.firstOrNull { !it.isReExportBlocked }
+                                DropdownMenuItem(
+                                    text = { Text("Export Config") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                    enabled = exportable != null,
+                                    onClick = {
+                                        showMenu = false
+                                        exportTarget = exportable
+                                    },
+                                    modifier = Modifier.testTag("menu_export_config")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("My Cloud Exports") },
+                                    leadingIcon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        showMyCloud = true
+                                    },
+                                    modifier = Modifier.testTag("menu_my_cloud_exports")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy My Hardware ID") },
+                                    leadingIcon = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
+                                    enabled = hardwareId.isNotBlank(),
+                                    onClick = {
+                                        showMenu = false
+                                        onCopyHardwareId(hardwareId)
+                                    },
+                                    modifier = Modifier.testTag("menu_copy_hardware_id")
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Clear All Profiles",
+                                            color = if (profiles.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = if (profiles.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    enabled = profiles.isNotEmpty(),
+                                    onClick = {
+                                        showMenu = false
+                                        showClearAllConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("menu_clear_all_profiles")
+                                )
+                            }
                         }
                     }
                 }
@@ -173,18 +238,26 @@ fun ProfilesScreen(
                             Text("No profiles yet", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Choose a connection mode (SSH, Edge SSH, Xray, SlowDNS, ECLIPSE, WireGuard, OpenVPN) or import an encrypted bundle.",
+                                text = "Choose a connection mode, import a .ssh file, or paste a 6-character + 8-emoji Cloud Config code.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(16.dp))
-                            Button(
-                                onClick = onOpenModePicker,
-                                modifier = Modifier.testTag("empty_add_profile_button")
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Add Profile")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onOpenModePicker,
+                                    modifier = Modifier.testTag("empty_add_profile_button")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add Profile")
+                                }
+                                OutlinedButton(
+                                    onClick = { showImport = true },
+                                    modifier = Modifier.testTag("empty_import_button")
+                                ) {
+                                    Text("Import")
+                                }
                             }
                         }
                     }
@@ -232,29 +305,80 @@ fun ProfilesScreen(
     }
 
     if (showImport) {
-        ImportBundleDialog(
-            initialText = pendingImportText.orEmpty(),
-            onPickFile = onPickImportFile,
+        ImportProfileDialog(
+            selectedFileName = pendingImportFileName,
+            cloudSignedIn = cloudSignedIn,
+            cloudBusy = cloudBusy,
+            cloudPassphrasePromptLabel = cloudPassphrasePromptLabel,
+            onAuthSuccess = onAuthSuccess,
+            onAuthError = onAuthError,
+            onPickSshFile = onPickSshFile,
+            onImportSshFile = { pass ->
+                onImportSshFile(pass) { showImport = false }
+            },
+            onImportCloudCode = { code, pass ->
+                onImportCloudCode(code, pass) { showImport = false }
+            },
             onDismiss = {
                 showImport = false
                 onClearPendingImport()
-            },
-            onImport = { text, pass ->
-                onImportBundle(text, pass) { showImport = false }
             }
         )
     }
 
     exportTarget?.let { target ->
-        ExportBundleDialog(
+        ExportProfileDialog(
             profile = target,
-            exportedText = exportedBundleText,
-            onDismiss = {
+            cloudSignedIn = cloudSignedIn,
+            cloudBusy = cloudBusy,
+            cloudExportResult = cloudExportResult,
+            onAuthSuccess = onAuthSuccess,
+            onAuthError = onAuthError,
+            onExportCloud = { label, lock, fields, pass, exp, bindSelf, targetHwId ->
+                onExportCloud(target.id, label, lock, fields, pass, exp, bindSelf, targetHwId)
+            },
+            onExportSshFile = { pass, lock, fields, bind, exp, targetHwId ->
+                onExportSshFile(target.id, pass, lock, fields, bind, exp, targetHwId)
                 exportTarget = null
                 onClearExported()
             },
-            onExport = { pass, lockExport, bindDevice, exp ->
-                onExport(target.id, pass, lockExport, bindDevice, exp)
+            onDismiss = {
+                exportTarget = null
+                onClearExported()
+            }
+        )
+    }
+
+    if (showMyCloud) {
+        MyCloudExportsDialog(
+            cloudSignedIn = cloudSignedIn,
+            exports = cloudExports,
+            onAuthSuccess = onAuthSuccess,
+            onAuthError = onAuthError,
+            onDeleteExport = onDeleteCloudExport,
+            onSignOut = onSignOutCloud,
+            onDismiss = { showMyCloud = false }
+        )
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            title = { Text("Clear All Profiles?") },
+            text = { Text("Permanently remove all ${profiles.size} saved profile(s) from this device? Cloud exports you uploaded are not deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearAllProfiles()
+                        showClearAllConfirm = false
+                    },
+                    modifier = Modifier.testTag("confirm_clear_all_profiles_button")
+                ) {
+                    Text("Clear All", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) { Text("Cancel") }
             }
         )
     }
@@ -358,8 +482,10 @@ private fun ProfileCard(
                     text = if (profile.connectionMode.isEngineImplemented) "LIVE" else "CONFIG ONLY",
                     color = if (profile.connectionMode.isEngineImplemented) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (profile.isLocked) {
+                if (profile.isFullyLocked) {
                     SmallTag("LOCKED", MaterialTheme.colorScheme.primary)
+                } else if (profile.isLocked) {
+                    SmallTag("LOCKED (${profile.lockedFields.size})", MaterialTheme.colorScheme.primary)
                 }
                 if (profile.isDeviceBound) {
                     SmallTag("DEVICE-BOUND", MaterialTheme.colorScheme.secondary)
@@ -379,15 +505,17 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!profile.isLocked) {
+                    if (!profile.isFullyLocked) {
                         IconButton(onClick = onEdit, modifier = Modifier.testTag("edit_profile_button")) {
                             Icon(Icons.Rounded.Edit, contentDescription = "Edit profile", modifier = Modifier.size(20.dp))
                         }
+                    }
+                    if (!profile.isReExportBlocked) {
                         IconButton(onClick = onDuplicate) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate profile", modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = onExport) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Export encrypted bundle", modifier = Modifier.size(20.dp))
+                        IconButton(onClick = onExport, modifier = Modifier.testTag("export_profile_button")) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Export to Cloud or .ssh file", modifier = Modifier.size(20.dp))
                         }
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_profile_button")) {
@@ -425,149 +553,4 @@ private fun SmallTag(text: String, color: androidx.compose.ui.graphics.Color) {
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
-}
-
-@Composable
-private fun ImportBundleDialog(
-    initialText: String,
-    onPickFile: () -> Unit,
-    onDismiss: () -> Unit,
-    onImport: (String, String) -> Unit
-) {
-    var bundleText by remember(initialText) { mutableStateOf(initialText) }
-    var passphrase by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Import Encrypted Bundle") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Paste a versioned SVPN (.sshvpn) Base64 bundle or open one via the Android Document Picker.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(onClick = onPickFile, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Choose Bundle File")
-                }
-                OutlinedTextField(
-                    value = bundleText,
-                    onValueChange = { bundleText = it },
-                    label = { Text("Bundle Text") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Passphrase") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onImport(bundleText, passphrase) }) { Text("Decrypt & Import") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-private fun ExportBundleDialog(
-    profile: StoredProfile,
-    exportedText: String?,
-    onDismiss: () -> Unit,
-    onExport: (String, Boolean, Boolean, Long?) -> Unit
-) {
-    val context = LocalContext.current
-    var passphrase by remember { mutableStateOf("") }
-    var lockExport by remember { mutableStateOf(false) }
-    var bindDevice by remember { mutableStateOf(false) }
-    var expiryDays by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Export Encrypted Bundle") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Anyone with the passphrase can decrypt a portable bundle. Passphrases are never stored or transmitted.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (exportedText == null) {
-                    OutlinedTextField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
-                        label = { Text("Strong Passphrase (min 8 chars)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = lockExport, onCheckedChange = { lockExport = it })
-                        Text("Lock profile in recipient UI", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = bindDevice, onCheckedChange = { bindDevice = it })
-                        Text("Bind to this install only (non-portable)", style = MaterialTheme.typography.bodySmall)
-                    }
-                    OutlinedTextField(
-                        value = expiryDays,
-                        onValueChange = { expiryDays = it.filter(Char::isDigit).take(4) },
-                        label = { Text("Expires in days (optional, device clock)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = exportedText,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("SVPN v1 Encrypted Bundle (${profile.displayTitle()})") },
-                        textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        minLines = 4,
-                        maxLines = 6,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("SSH VPN Bundle", exportedText))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy Encrypted Bundle")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (exportedText == null) {
-                Button(onClick = {
-                    val expMs = expiryDays.toLongOrNull()?.takeIf { it > 0 }?.let {
-                        System.currentTimeMillis() + it * 86_400_000L
-                    }
-                    onExport(passphrase, lockExport, bindDevice, expMs)
-                }) { Text("Encrypt") }
-            } else {
-                Button(onClick = onDismiss) { Text("Done") }
-            }
-        },
-        dismissButton = {
-            if (exportedText == null) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        }
-    )
 }

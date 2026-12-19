@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.config.AlpnOption
+import com.example.config.ConfigLockField
 import com.example.config.ConnectionMode
 import com.example.config.ProfileValidator
 import com.example.config.ProtocolType
@@ -73,6 +74,13 @@ fun SshEditorScreen(
 
     val isEdge = mode == ConnectionMode.EDGE_SSH
     val initCfg = initial?.config
+    val lockHostPort = initial?.isFieldLocked(ConfigLockField.SERVER_HOST_PORT) == true
+    val lockCredentials = initial?.isFieldLocked(ConfigLockField.CREDENTIALS) == true
+    val lockMode = initial?.isFieldLocked(ConfigLockField.CONNECTION_MODE) == true
+    val lockPayloadSni = initial?.isFieldLocked(ConfigLockField.PAYLOAD_SNI_HOST) == true
+    val lockTls = initial?.isFieldLocked(ConfigLockField.TLS_SECURITY) == true
+    val lockTunnel = initial?.isFieldLocked(ConfigLockField.TUNNEL_DNS) == true
+    val hasPartialLocks = initial?.isLocked == true && !initial.isFullyLocked
 
     var jsonMode by remember { mutableStateOf(false) }
     var remarks by remember { mutableStateOf(initCfg?.remarks.orEmpty()) }
@@ -117,7 +125,7 @@ fun SshEditorScreen(
 
     fun buildConfig(): SshProfileConfig {
         val effectiveTls = tlsEnabled || method.usesTls
-        return SshProfileConfig(
+        val raw = SshProfileConfig(
             type = if (effectiveTls) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,
             connectionMode = mode.wireType,
             remarks = remarks,
@@ -142,8 +150,19 @@ fun SshEditorScreen(
             certPinSha256 = certPin.takeIf { effectiveTls && it.isNotBlank() },
             allowInsecureWithPin = effectiveTls && allowInsecureWithPin,
             separateSniHost = separateSniHost,
-            customPayloadEnabled = customPayloadEnabled
+            customPayloadEnabled = customPayloadEnabled,
+            lockedFields = initial?.lockedFields.orEmpty()
         )
+        return if (initial != null && initial.isLocked) {
+            ConfigLockField.preserveLockedFields(
+                original = initial.config,
+                edited = raw,
+                isLocked = initial.isLocked,
+                lockedFields = initial.lockedFields
+            )
+        } else {
+            raw
+        }
     }
 
     var rawJson by remember { mutableStateOf(ProfileValidator.toJson(buildConfig())) }
@@ -183,20 +202,28 @@ fun SshEditorScreen(
                 )
             }
 
-            // Form / JSON toggle
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !jsonMode,
-                    onClick = { jsonMode = false },
-                    label = { Text("Form") }
-                )
-                FilterChip(
-                    selected = jsonMode,
-                    onClick = {
-                        rawJson = ProfileValidator.toJson(buildConfig())
-                        jsonMode = true
-                    },
-                    label = { Text("JSON") }
+            // Form / JSON toggle (hide raw JSON if any field is locked so creator secrets stay masked)
+            if (initial?.isLocked != true) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !jsonMode,
+                        onClick = { jsonMode = false },
+                        label = { Text("Form") }
+                    )
+                    FilterChip(
+                        selected = jsonMode,
+                        onClick = {
+                            rawJson = ProfileValidator.toJson(buildConfig())
+                            jsonMode = true
+                        },
+                        label = { Text("JSON") }
+                    )
+                }
+            } else if (hasPartialLocks) {
+                Text(
+                    text = "Some fields are locked by the creator and shown masked. You can still edit unlocked settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -231,6 +258,7 @@ fun SshEditorScreen(
                         SshConnectionMethod.entries.forEach { opt ->
                             FilterChip(
                                 selected = method == opt,
+                                enabled = !lockMode,
                                 onClick = {
                                     method = opt
                                     tlsEnabled = opt.usesTls
@@ -251,8 +279,9 @@ fun SshEditorScreen(
                 SectionCard(title = if (isEdge) "EDGE SERVER" else "SSH SERVER") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
+                            value = if (lockHostPort) "•••••••• (Locked)" else host,
+                            onValueChange = { if (!lockHostPort) host = it },
+                            enabled = !lockHostPort,
                             label = { Text(if (isEdge) "Server / CDN host *" else "Host / IPv4 *") },
                             singleLine = true,
                             modifier = Modifier
@@ -260,8 +289,9 @@ fun SshEditorScreen(
                                 .testTag("profile_host_input")
                         )
                         OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it.filter(Char::isDigit).take(5) },
+                            value = if (lockHostPort) "•••" else port,
+                            onValueChange = { if (!lockHostPort) port = it.filter(Char::isDigit).take(5) },
+                            enabled = !lockHostPort,
                             label = { Text("Port *") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -272,15 +302,17 @@ fun SshEditorScreen(
                     if (method.usesProxy) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = proxyHost,
-                                onValueChange = { proxyHost = it },
+                                value = if (lockHostPort) "•••• (Locked)" else proxyHost,
+                                onValueChange = { if (!lockHostPort) proxyHost = it },
+                                enabled = !lockHostPort,
                                 label = { Text("Proxy host") },
                                 singleLine = true,
                                 modifier = Modifier.weight(2f)
                             )
                             OutlinedTextField(
-                                value = proxyPort,
-                                onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
+                                value = if (lockHostPort) "•••" else proxyPort,
+                                onValueChange = { if (!lockHostPort) proxyPort = it.filter(Char::isDigit).take(5) },
+                                enabled = !lockHostPort,
                                 label = { Text("Port") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -303,19 +335,21 @@ fun SshEditorScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Switch(checked = separateSniHost, onCheckedChange = { separateSniHost = it })
+                            Switch(checked = separateSniHost, enabled = !lockPayloadSni, onCheckedChange = { separateSniHost = it })
                         }
                         OutlinedTextField(
-                            value = wsHostHeader,
-                            onValueChange = { wsHostHeader = it },
+                            value = if (lockPayloadSni) "•••• (Locked)" else wsHostHeader,
+                            onValueChange = { if (!lockPayloadSni) wsHostHeader = it },
+                            enabled = !lockPayloadSni,
                             label = { Text("HTTP Host header") },
                             placeholder = { Text("Defaults to server host") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
-                            value = wsPath,
-                            onValueChange = { wsPath = it },
+                            value = if (lockPayloadSni) "•••• (Locked)" else wsPath,
+                            onValueChange = { if (!lockPayloadSni) wsPath = it },
+                            enabled = !lockPayloadSni,
                             label = { Text("WebSocket path") },
                             placeholder = { Text("/") },
                             singleLine = true,
@@ -341,6 +375,7 @@ fun SshEditorScreen(
                         }
                         Switch(
                             checked = tlsEnabled || method.usesTls,
+                            enabled = !lockTls,
                             onCheckedChange = { checked ->
                                 tlsEnabled = checked
                                 if (!checked && method == SshConnectionMethod.WEBSOCKET_TLS) {
@@ -356,8 +391,9 @@ fun SshEditorScreen(
 
                     if (tlsEnabled || method.usesTls) {
                         OutlinedTextField(
-                            value = sniHost,
-                            onValueChange = { sniHost = it },
+                            value = if (lockPayloadSni) "•••• (Locked)" else sniHost,
+                            onValueChange = { if (!lockPayloadSni) sniHost = it },
+                            enabled = !lockPayloadSni,
                             label = { Text("SNI (server name)") },
                             supportingText = { Text("Routing name only; certificate validation remains active.") },
                             singleLine = true,
@@ -371,6 +407,7 @@ fun SshEditorScreen(
                             TlsVersionOption.entries.forEach { opt ->
                                 FilterChip(
                                     selected = tlsVersion == opt,
+                                    enabled = !lockTls,
                                     onClick = { tlsVersion = opt },
                                     label = { Text(opt.displayName) }
                                 )
@@ -384,14 +421,16 @@ fun SshEditorScreen(
                             AlpnOption.entries.forEach { opt ->
                                 FilterChip(
                                     selected = alpn == opt,
+                                    enabled = !lockTls,
                                     onClick = { alpn = opt },
                                     label = { Text(opt.displayName) }
                                 )
                             }
                         }
                         OutlinedTextField(
-                            value = certPin,
-                            onValueChange = { certPin = it },
+                            value = if (lockTls) "•••• (Locked)" else certPin,
+                            onValueChange = { if (!lockTls) certPin = it },
+                            enabled = !lockTls,
                             label = { Text("Certificate SHA-256 pin (optional)") },
                             placeholder = { Text("SHA256:... or 64-char hex") },
                             singleLine = true,
@@ -410,13 +449,14 @@ fun SshEditorScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Switch(checked = allowInsecureWithPin, onCheckedChange = { allowInsecureWithPin = it })
+                            Switch(checked = allowInsecureWithPin, enabled = !lockTls, onCheckedChange = { allowInsecureWithPin = it })
                         }
                     }
 
                     OutlinedTextField(
-                        value = hostKeyPin,
-                        onValueChange = { hostKeyPin = it },
+                        value = if (lockTls) "•••• (Locked)" else hostKeyPin,
+                        onValueChange = { if (!lockTls) hostKeyPin = it },
+                        enabled = !lockTls,
                         label = { Text("SSH Host Key SHA-256 pin (optional)") },
                         placeholder = { Text("SHA256:...") },
                         singleLine = true,
@@ -427,8 +467,9 @@ fun SshEditorScreen(
                 // SSH Account Card
                 SectionCard(title = "SSH ACCOUNT") {
                     OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
+                        value = if (lockCredentials) "•••• (Locked)" else username,
+                        onValueChange = { if (!lockCredentials) username = it },
+                        enabled = !lockCredentials,
                         label = { Text("Username *") },
                         singleLine = true,
                         modifier = Modifier
@@ -436,8 +477,9 @@ fun SshEditorScreen(
                             .testTag("profile_username_input")
                     )
                     OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
+                        value = if (lockCredentials) "••••••••" else password,
+                        onValueChange = { if (!lockCredentials) password = it },
+                        enabled = !lockCredentials,
                         label = { Text("Password *") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -462,12 +504,13 @@ fun SshEditorScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(checked = customPayloadEnabled, onCheckedChange = { customPayloadEnabled = it })
+                        Switch(checked = customPayloadEnabled, enabled = !lockPayloadSni, onCheckedChange = { customPayloadEnabled = it })
                     }
                     if (customPayloadEnabled) {
                         OutlinedTextField(
-                            value = payloadHost,
-                            onValueChange = { payloadHost = it },
+                            value = if (lockPayloadSni) "•••• (Locked by creator)" else payloadHost,
+                            onValueChange = { if (!lockPayloadSni) payloadHost = it },
+                            enabled = !lockPayloadSni,
                             label = { Text("Prelude template") },
                             placeholder = { Text("GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]") },
                             minLines = 2,
@@ -500,14 +543,16 @@ fun SshEditorScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = remoteDns,
-                                onValueChange = { remoteDns = it },
+                                onValueChange = { if (!lockTunnel) remoteDns = it },
+                                enabled = !lockTunnel,
                                 label = { Text("Remote DNS") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1.4f)
                             )
                             OutlinedTextField(
                                 value = mtuText,
-                                onValueChange = { mtuText = it.filter(Char::isDigit).take(4) },
+                                onValueChange = { if (!lockTunnel) mtuText = it.filter(Char::isDigit).take(4) },
+                                enabled = !lockTunnel,
                                 label = { Text("MTU") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -516,7 +561,8 @@ fun SshEditorScreen(
                         }
                         OutlinedTextField(
                             value = keepAliveText,
-                            onValueChange = { keepAliveText = it.filter(Char::isDigit).take(3) },
+                            onValueChange = { if (!lockTunnel) keepAliveText = it.filter(Char::isDigit).take(3) },
+                            enabled = !lockTunnel,
                             label = { Text("Keep-alive interval (seconds)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -532,9 +578,13 @@ fun SshEditorScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = lockOnSave, onCheckedChange = { lockOnSave = it })
+                Checkbox(
+                    checked = lockOnSave,
+                    enabled = initial?.isLocked != true,
+                    onCheckedChange = { lockOnSave = it }
+                )
                 Text(
-                    "Lock profile in UI (hides fields; not root-proof)",
+                    if (initial?.isLocked == true) "Creator lock policy preserved" else "Lock profile in UI (hides fields; not root-proof)",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

@@ -2,10 +2,14 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,8 +73,12 @@ import com.example.ui.screens.SlowDnsEditorScreen
 import com.example.ui.screens.SshEditorScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.V2RayEditorScreen
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.credentials.CredentialManager
+import com.example.cloud.signOutFromCloud
 import com.example.ui.theme.SshVpnTheme
 import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
 
 private enum class AppTab(
     val route: String,
@@ -142,6 +150,17 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
     val lastTestResult by viewModel.lastTestResult.collectAsStateWithLifecycle()
     val exportedBundleText by viewModel.exportedBundleText.collectAsStateWithLifecycle()
     val pendingImportText by viewModel.pendingImportText.collectAsStateWithLifecycle()
+    val pendingImportFileName by viewModel.pendingImportFileName.collectAsStateWithLifecycle()
+    val pendingExportFileBytes by viewModel.pendingExportFileBytes.collectAsStateWithLifecycle()
+    val cloudSignedInUid by viewModel.cloudSignedInUid.collectAsStateWithLifecycle()
+    val cloudBusy by viewModel.cloudBusy.collectAsStateWithLifecycle()
+    val cloudExportResult by viewModel.cloudExportResult.collectAsStateWithLifecycle()
+    val cloudPassphraseNeeded by viewModel.cloudPassphraseNeeded.collectAsStateWithLifecycle()
+    val cloudExports by viewModel.cloudExports.collectAsStateWithLifecycle()
+    val hardwareId by viewModel.hardwareId.collectAsStateWithLifecycle()
+
+    val coroutineScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var activeModal by remember { mutableStateOf<ModalRoute?>(null) }
@@ -161,24 +180,50 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> /* Handled gracefully */ }
 
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val pending = pendingExportFileBytes
+        if (uri != null && pending != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(pending.second)
+                    out.flush()
+                }
+            }.onFailure { err ->
+                viewModel.showErrorMessage(err.message ?: "Failed to save .ssh file.")
+            }
+        }
+        viewModel.clearPendingExportFile()
+    }
+
+    LaunchedEffect(pendingExportFileBytes) {
+        pendingExportFileBytes?.let { (suggestedName, _) ->
+            exportDocumentLauncher.launch(suggestedName)
+        }
+    }
+
     val importDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             runCatching {
+                val displayName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "config.ssh"
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val buf = CharArray(128 * 1024)
-                    val reader = InputStreamReader(stream)
-                    val read = reader.read(buf)
-                    if (read > 0) {
-                        val content = String(buf, 0, read)
+                    val bytes = stream.readBytes()
+                    if (bytes.isNotEmpty()) {
                         if (activeModal is ModalRoute.ProfileEditor) {
-                            pendingRawConfigText = content
+                            pendingRawConfigText = String(bytes, StandardCharsets.UTF_8)
                         } else {
-                            viewModel.setPendingImportText(content)
+                            viewModel.setPendingImportFile(displayName, bytes)
                         }
                     }
                 }
+            }.onFailure { err ->
+                viewModel.showErrorMessage(err.message ?: "Could not read selected file.")
             }
         }
     }
@@ -195,8 +240,8 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
         }
     }
 
-    LaunchedEffect(pendingImportText) {
-        if (pendingImportText != null) {
+    LaunchedEffect(pendingImportText, pendingImportFileName) {
+        if (pendingImportText != null || pendingImportFileName != null) {
             currentTab = AppTab.PROFILES
             activeModal = null
         }
@@ -222,6 +267,14 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
 
     val openBatterySettings: () -> Unit = {
         runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+    }
+
+    val copyHardwareId: (String) -> Unit = { id ->
+        if (id.isNotBlank()) {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cb.setPrimaryClip(ClipData.newPlainText("SSH VPN Hardware ID", id))
+            viewModel.showInfoMessage("Hardware ID copied to clipboard.")
+        }
     }
 
     val isFullScreenModal = activeModal != null
@@ -302,7 +355,14 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                             currentTab = AppTab.PROFILES
                         }
                         when (modal.mode) {
-                            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> SshEditorScreen(
+                            ConnectionMode.EDGE_SSH -> com.example.ui.screens.EdgeSshEditorScreen(
+                                initial = modal.existing,
+                                onSave = { id, cfg, locked, exp, _ ->
+                                    viewModel.saveProfile(id, cfg, locked, exp, onSaveDone)
+                                },
+                                onBack = { activeModal = null }
+                            )
+                            ConnectionMode.SSH -> SshEditorScreen(
                                 mode = modal.mode,
                                 initial = modal.existing,
                                 onSaveForm = { id, cfg, locked, exp, _ ->
@@ -366,8 +426,21 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                         AppTab.PROFILES -> ProfilesScreen(
                             profiles = profiles,
                             selectedProfileId = selectedProfile?.id,
-                            exportedBundleText = exportedBundleText,
-                            pendingImportText = pendingImportText,
+                            pendingImportFileName = pendingImportFileName,
+                            cloudSignedIn = !cloudSignedInUid.isNullOrBlank(),
+                            cloudBusy = cloudBusy,
+                            cloudExportResult = cloudExportResult,
+                            cloudPassphrasePromptLabel = cloudPassphraseNeeded,
+                            cloudExports = cloudExports,
+                            hardwareId = hardwareId,
+                            onCopyHardwareId = copyHardwareId,
+                            onAuthSuccess = { viewModel.refreshCloudAuthState() },
+                            onAuthError = { msg -> viewModel.showErrorMessage(msg) },
+                            onSignOutCloud = {
+                                signOutFromCloud(credentialManager, coroutineScope) {
+                                    viewModel.refreshCloudAuthState()
+                                }
+                            },
                             onSelect = { viewModel.selectProfile(it) },
                             onConnectProfile = { id ->
                                 viewModel.selectProfile(id)
@@ -381,17 +454,46 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                             },
                             onDuplicate = { viewModel.duplicateProfile(it) },
                             onDelete = { viewModel.deleteProfile(it) },
-                            onExport = { id, pass, locked, bind, exp ->
-                                viewModel.exportProfile(id, pass, locked, bind, exp)
+                            onClearAllProfiles = { viewModel.clearAllProfiles() },
+                            onExportCloud = { id, label, locked, fields, pass, exp, bindSelf, targetHwId ->
+                                viewModel.exportProfileToCloud(
+                                    profileId = id,
+                                    label = label,
+                                    lockExport = locked,
+                                    lockedFields = fields,
+                                    optionalPassphrase = pass,
+                                    expiresAtUtcEpochMs = exp,
+                                    bindToThisDevice = bindSelf,
+                                    targetHardwareId = targetHwId
+                                )
+                            },
+                            onExportSshFile = { id, pass, locked, fields, bind, exp, targetHwId ->
+                                viewModel.exportProfile(
+                                    profileId = id,
+                                    passphrase = pass,
+                                    lockExport = locked,
+                                    bindToDevice = bind,
+                                    expiresAtUtcEpochMs = exp,
+                                    lockedFields = fields,
+                                    targetHardwareId = targetHwId
+                                )
                             },
                             onClearExported = { viewModel.clearExportedBundle() },
-                            onImportBundle = { text, pass, done ->
-                                viewModel.importBundle(text, pass, done)
+                            onPickSshFile = {
+                                importDocumentLauncher.launch(arrayOf("*/*"))
                             },
-                            onPickImportFile = {
-                                importDocumentLauncher.launch(arrayOf("application/octet-stream", "text/plain", "*/*"))
+                            onImportSshFile = { pass, done ->
+                                viewModel.importPendingSshFile(pass, done)
                             },
-                            onClearPendingImport = { viewModel.setPendingImportText(null) }
+                            onImportCloudCode = { code, pass, done ->
+                                viewModel.importFromCloudCode(code, pass, done)
+                            },
+                            onDeleteCloudExport = { hash -> viewModel.deleteCloudExport(hash) },
+                            onClearPendingImport = {
+                                viewModel.setPendingImportText(null)
+                                viewModel.setPendingImportFile(null, null)
+                                viewModel.clearCloudPassphrasePrompt()
+                            }
                         )
                         AppTab.STATS -> StatsScreen(
                             liveStats = liveStats,
@@ -406,9 +508,11 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                         )
                         AppTab.SETTINGS -> SettingsScreen(
                             settings = settings,
+                            hardwareId = hardwareId,
                             testingHealthCheck = testingHealthCheck,
                             lastTestResult = lastTestResult,
                             onSelectTheme = { viewModel.setThemeMode(it) },
+                            onCopyHardwareId = copyHardwareId,
                             onSaveHealthCheckUrl = { viewModel.setHealthCheckUrl(it) },
                             onRunHealthCheck = { viewModel.runSettingsHealthCheck() },
                             onToggleAutoReconnect = { viewModel.setAutoReconnect(it) },

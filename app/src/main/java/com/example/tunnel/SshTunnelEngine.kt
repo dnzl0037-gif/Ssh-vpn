@@ -48,6 +48,27 @@ class SshTunnelEngine(
             put("StrictHostKeyChecking", "no")
             put("PreferredAuthentications", "password,keyboard-interactive")
             put("Compression", "none")
+            // Prioritize fast AEAD ciphers & modern EtM MACs for Edge SSH throughput
+            put(
+                "cipher.c2s",
+                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr"
+            )
+            put(
+                "cipher.s2c",
+                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr"
+            )
+            put(
+                "mac.c2s",
+                "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1"
+            )
+            put(
+                "mac.s2c",
+                "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1"
+            )
+            put(
+                "kex",
+                "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256"
+            )
         }
         s.setConfig(props)
 

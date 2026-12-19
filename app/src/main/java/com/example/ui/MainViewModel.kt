@@ -16,12 +16,24 @@ import com.example.storage.AppSettings
 import com.example.storage.AppThemeMode
 import com.example.storage.SessionSummaryEntity
 import com.example.tunnel.HealthCheckResult
+import com.example.cloud.CloudConfigRecord
+import com.example.cloud.CloudExportResult
+import com.example.cloud.CloudPassphraseRequiredException
+import com.example.config.ConfigLockField
+import com.example.storage.HardwareId
 import com.example.vpn.VpnRuntimeSnapshot
 import com.example.vpn.VpnState
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -65,6 +77,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingImportText = MutableStateFlow<String?>(null)
     val pendingImportText: StateFlow<String?> = _pendingImportText.asStateFlow()
 
+    private val _pendingImportFileName = MutableStateFlow<String?>(null)
+    val pendingImportFileName: StateFlow<String?> = _pendingImportFileName.asStateFlow()
+    private var pendingImportFileBytes: ByteArray? = null
+
+    private val _pendingExportFileBytes = MutableStateFlow<Pair<String, ByteArray>?>(null)
+    val pendingExportFileBytes: StateFlow<Pair<String, ByteArray>?> = _pendingExportFileBytes.asStateFlow()
+
+    private val _cloudBusy = MutableStateFlow(false)
+    val cloudBusy: StateFlow<Boolean> = _cloudBusy.asStateFlow()
+
+    private val _cloudExportResult = MutableStateFlow<CloudExportResult?>(null)
+    val cloudExportResult: StateFlow<CloudExportResult?> = _cloudExportResult.asStateFlow()
+
+    private val _cloudPassphraseNeeded = MutableStateFlow<String?>(null)
+    val cloudPassphraseNeeded: StateFlow<String?> = _cloudPassphraseNeeded.asStateFlow()
+
+    private val _cloudExports = MutableStateFlow<List<CloudConfigRecord>>(emptyList())
+    val cloudExports: StateFlow<List<CloudConfigRecord>> = _cloudExports.asStateFlow()
+
+    private val _cloudSignedInUid = MutableStateFlow<String?>(runCatching { Firebase.auth.currentUser?.uid }.getOrNull())
+    val cloudSignedInUid: StateFlow<String?> = _cloudSignedInUid.asStateFlow()
+
+    private val _hardwareId = MutableStateFlow("")
+    val hardwareId: StateFlow<String> = _hardwareId.asStateFlow()
+
+    private var cloudExportsJob: Job? = null
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        val uid = auth.currentUser?.uid
+        _cloudSignedInUid.value = uid
+        if (uid.isNullOrBlank()) {
+            cloudExportsJob?.cancel()
+            cloudExportsJob = null
+            _cloudExports.value = emptyList()
+        } else {
+            startObservingMyCloudExports()
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            runCatching { app.profileRepository.getHardwareId() }
+                .onSuccess { _hardwareId.value = it }
+        }
+        runCatching {
+            Firebase.auth.addAuthStateListener(authStateListener)
+            if (!Firebase.auth.currentUser?.uid.isNullOrBlank()) {
+                startObservingMyCloudExports()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cloudExportsJob?.cancel()
+        runCatching { Firebase.auth.removeAuthStateListener(authStateListener) }
+    }
+
+    private fun startObservingMyCloudExports() {
+        cloudExportsJob?.cancel()
+        cloudExportsJob = viewModelScope.launch {
+            app.cloudConfigRepository.observeMyExports()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _message.value = MainUiMessage(
+                        (firestoreError ?: error).message ?: "Failed to load cloud exports.",
+                        isError = true
+                    )
+                }
+                .collect { list ->
+                    _cloudExports.value = list
+                }
+        }
+    }
+
+    fun refreshCloudAuthState() {
+        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        _cloudSignedInUid.value = uid
+        if (!uid.isNullOrBlank() && cloudExportsJob == null) {
+            startObservingMyCloudExports()
+        }
+    }
+
+    fun showErrorMessage(text: String) {
+        _message.value = MainUiMessage(text, isError = true)
+    }
+
+    fun showInfoMessage(text: String) {
+        _message.value = MainUiMessage(text, isError = false)
+    }
+
     fun dismissMessage() {
         _message.value = null
     }
@@ -73,8 +179,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingImportText.value = text
     }
 
+    fun setPendingImportFile(fileName: String?, bytes: ByteArray?) {
+        _pendingImportFileName.value = fileName
+        pendingImportFileBytes = bytes
+    }
+
+    fun clearPendingExportFile() {
+        _pendingExportFileBytes.value = null
+    }
+
     fun clearExportedBundle() {
         _exportedBundleText.value = null
+        _cloudExportResult.value = null
+        _cloudPassphraseNeeded.value = null
+    }
+
+    fun clearCloudPassphrasePrompt() {
+        _cloudPassphraseNeeded.value = null
     }
 
     fun selectProfile(profileId: String) {
@@ -143,12 +264,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearAllProfiles() {
+        viewModelScope.launch {
+            app.profileRepository.clearAllProfiles()
+            _message.value = MainUiMessage("All profiles cleared.")
+        }
+    }
+
     fun exportProfile(
         profileId: String,
         passphrase: String,
         lockExport: Boolean,
         bindToDevice: Boolean,
-        expiresAtUtcEpochMs: Long?
+        expiresAtUtcEpochMs: Long?,
+        lockedFields: List<String> = if (lockExport) ConfigLockField.ALL_LIST else emptyList(),
+        targetHardwareId: String? = null
     ) {
         if (passphrase.length < 8) {
             _message.value = MainUiMessage("Use a strong passphrase of at least 8 characters.", isError = true)
@@ -157,14 +287,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val chars = passphrase.toCharArray()
             try {
-                app.profileRepository.exportBundleBase64(
+                app.profileRepository.exportSshFileBytes(
                     profileId = profileId,
                     passphrase = chars,
                     lockExport = lockExport,
+                    lockedFields = lockedFields,
                     bindToThisDevice = bindToDevice,
-                    expiresAtUtcEpochMs = expiresAtUtcEpochMs
-                ).onSuccess { encoded ->
-                    _exportedBundleText.value = encoded
+                    expiresAtUtcEpochMs = expiresAtUtcEpochMs,
+                    targetHardwareId = targetHardwareId
+                ).onSuccess { bytes ->
+                    val target = profiles.value.firstOrNull { it.id == profileId }
+                    val safeName = (target?.displayTitle() ?: "ssh-config")
+                        .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+                        .trim('_')
+                        .ifBlank { "ssh-config" }
+                    _pendingExportFileBytes.value = "$safeName.ssh" to bytes
+                    val msg = if (!targetHardwareId.isNullOrBlank() || bindToDevice) {
+                        "Hardware-ID locked .ssh file ready to save."
+                    } else {
+                        "Encrypted .ssh file ready to save."
+                    }
+                    _message.value = MainUiMessage(msg)
                 }.onFailure { err ->
                     _message.value = MainUiMessage(err.message ?: "Export failed.", isError = true)
                 }
@@ -174,13 +317,160 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importBundle(rawText: String, passphrase: String, onSuccess: () -> Unit) {
-        if (rawText.isBlank()) {
-            _message.value = MainUiMessage("Paste or choose a bundle file first.", isError = true)
+    fun exportProfileToCloud(
+        profileId: String,
+        label: String,
+        lockExport: Boolean,
+        lockedFields: List<String>,
+        optionalPassphrase: String,
+        expiresAtUtcEpochMs: Long?,
+        bindToThisDevice: Boolean = false,
+        targetHardwareId: String? = null
+    ) {
+        val profile = profiles.value.firstOrNull { it.id == profileId }
+        if (profile == null) {
+            _message.value = MainUiMessage("Profile not found.", isError = true)
+            return
+        }
+        if (profile.isReExportBlocked) {
+            _message.value = MainUiMessage("Re-export is locked on this profile.", isError = true)
+            return
+        }
+        val trimmedTarget = targetHardwareId?.trim()?.takeIf { it.isNotEmpty() }
+        val (effectiveBound, explicitHash) = if (trimmedTarget != null) {
+            val normalized = HardwareId.normalize(trimmedTarget)
+            if (normalized == null) {
+                _message.value = MainUiMessage(
+                    "Invalid recipient Hardware ID. Paste the full ID copied from their app.",
+                    isError = true
+                )
+                return
+            }
+            true to HardwareId.hash(normalized)
+        } else {
+            bindToThisDevice to null
+        }
+
+        viewModelScope.launch {
+            _cloudBusy.value = true
+            val passChars = optionalPassphrase.takeIf { it.isNotEmpty() }?.toCharArray()
+            try {
+                val resolvedHash = if (effectiveBound && explicitHash == null) {
+                    val localId = app.profileRepository.getHardwareId()
+                    HardwareId.hash(localId)
+                } else {
+                    explicitHash
+                }
+                app.cloudConfigRepository.exportToCloud(
+                    config = profile.config,
+                    label = label,
+                    lockEnabled = lockExport,
+                    lockedFields = lockedFields,
+                    extraPassphrase = passChars,
+                    expiresAtUtcEpochMs = expiresAtUtcEpochMs,
+                    isDeviceBound = effectiveBound,
+                    boundInstallIdHash = resolvedHash
+                ).onSuccess { result ->
+                    _cloudExportResult.value = result
+                    _message.value = MainUiMessage(
+                        if (result.isDeviceBound) {
+                            "Cloud Config locked to Hardware ID and uploaded!"
+                        } else {
+                            "Cloud Config uploaded! Share the code below."
+                        }
+                    )
+                }.onFailure { err ->
+                    _message.value = MainUiMessage(err.message ?: "Cloud export failed.", isError = true)
+                }
+            } finally {
+                passChars?.fill('\u0000')
+                _cloudBusy.value = false
+            }
+        }
+    }
+
+    fun importPendingSshFile(passphrase: String, onSuccess: () -> Unit) {
+        val bytes = pendingImportFileBytes
+        if (bytes == null) {
+            _message.value = MainUiMessage("Choose a .ssh file first.", isError = true)
             return
         }
         if (passphrase.isEmpty()) {
-            _message.value = MainUiMessage("Enter the bundle passphrase.", isError = true)
+            _message.value = MainUiMessage("Enter the file passphrase.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val chars = passphrase.toCharArray()
+            try {
+                app.profileRepository.importSshFileBytes(bytes, chars)
+                    .onSuccess { saved ->
+                        app.settingsStore.setSelectedProfileId(saved.id)
+                        setPendingImportFile(null, null)
+                        _pendingImportText.value = null
+                        _message.value = MainUiMessage("Imported ${saved.displayTitle()}.")
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        _message.value = MainUiMessage(err.message ?: "Import failed.", isError = true)
+                    }
+            } finally {
+                chars.fill('\u0000')
+            }
+        }
+    }
+
+    fun importFromCloudCode(rawCode: String, optionalPassphrase: String, onSuccess: () -> Unit) {
+        if (rawCode.isBlank()) {
+            _message.value = MainUiMessage("Paste or enter a Cloud Config code.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _cloudBusy.value = true
+            val passChars = optionalPassphrase.takeIf { it.isNotEmpty() }?.toCharArray()
+            try {
+                val fetchRes = app.cloudConfigRepository.fetchAndDecryptByCode(rawCode, passChars)
+                fetchRes.onSuccess { fetched ->
+                    _cloudPassphraseNeeded.value = null
+                    app.profileRepository.importBundlePayload(fetched.decryptedPayload)
+                        .onSuccess { saved ->
+                            app.settingsStore.setSelectedProfileId(saved.id)
+                            _pendingImportText.value = null
+                            _message.value = MainUiMessage("Imported \"${fetched.record.label}\" from Cloud.")
+                            onSuccess()
+                        }
+                        .onFailure { err ->
+                            _message.value = MainUiMessage(err.message ?: "Failed to save imported profile.", isError = true)
+                        }
+                }.onFailure { err ->
+                    if (err is CloudPassphraseRequiredException) {
+                        _cloudPassphraseNeeded.value = err.label
+                        _message.value = MainUiMessage("Enter the passphrase for \"${err.label}\".")
+                    } else {
+                        _message.value = MainUiMessage(err.message ?: "Cloud import failed.", isError = true)
+                    }
+                }
+            } finally {
+                passChars?.fill('\u0000')
+                _cloudBusy.value = false
+            }
+        }
+    }
+
+    fun deleteCloudExport(codeHash: String) {
+        viewModelScope.launch {
+            app.cloudConfigRepository.deleteExport(codeHash)
+                .onSuccess { _message.value = MainUiMessage("Cloud export revoked and deleted.") }
+                .onFailure { err -> _message.value = MainUiMessage(err.message ?: "Failed to delete cloud export.", isError = true) }
+        }
+    }
+
+    fun importBundle(rawText: String, passphrase: String, onSuccess: () -> Unit) {
+        if (rawText.isBlank()) {
+            _message.value = MainUiMessage("Choose a .ssh file or enter a Cloud Config code first.", isError = true)
+            return
+        }
+        if (passphrase.isEmpty()) {
+            _message.value = MainUiMessage("Enter the file passphrase.", isError = true)
             return
         }
         viewModelScope.launch {

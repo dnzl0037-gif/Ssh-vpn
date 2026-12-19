@@ -69,6 +69,11 @@ class ProtectedSocketFactory(
             // Unbound java.net.Socket() instances have no native FD on Android, causing protect() to return false.
             runCatching { rawSocket.bind(null) }.onFailure { rawSocket.bind(InetSocketAddress(0)) }
             rawSocket.tcpNoDelay = true
+            rawSocket.keepAlive = true
+            runCatching { rawSocket.receiveBufferSize = 512 * 1024 }
+            runCatching { rawSocket.sendBufferSize = 512 * 1024 }
+            // Favor low latency and high bandwidth over connection setup time
+            runCatching { rawSocket.setPerformancePreferences(0, 2, 1) }
             rawSocket.soTimeout = timeoutMs
 
             if (!protectSocket(rawSocket)) {

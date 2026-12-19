@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,14 +15,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -33,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,20 +49,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.storage.AppSettings
 import com.example.storage.AppThemeMode
 import com.example.tunnel.HealthCheckResult
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalVpnColors
 import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    hardwareId: String,
     testingHealthCheck: Boolean,
     lastTestResult: HealthCheckResult?,
     onSelectTheme: (AppThemeMode) -> Unit,
+    onCopyHardwareId: (String) -> Unit,
     onSaveHealthCheckUrl: (String) -> Unit,
     onRunHealthCheck: () -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
@@ -69,6 +80,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val vpnColors = LocalVpnColors.current
     var urlDraft by remember(settings.healthCheckUrl) { mutableStateOf(settings.healthCheckUrl) }
     var backoffSlider by remember(settings.reconnectMaxBackoffSeconds) {
@@ -107,6 +119,68 @@ fun SettingsScreen(
                             label = { Text(mode.label) },
                             modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
                         )
+                    }
+                }
+            }
+
+            // App Hardware ID card (unique per app installation, copyable for recipient-locked configs)
+            SettingsCard(title = "App Hardware ID", icon = Icons.Rounded.Fingerprint) {
+                Text(
+                    "Share this unique ID with a config creator to lock a Cloud Config or .ssh file exclusively to this app installation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = hardwareId.ifBlank { "Generating…" },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("hardware_id_value")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onCopyHardwareId(hardwareId) },
+                        enabled = hardwareId.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("copy_hardware_id_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy ID")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, hardwareId)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share App Hardware ID"))
+                        },
+                        enabled = hardwareId.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("share_hardware_id_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share")
                     }
                 }
             }

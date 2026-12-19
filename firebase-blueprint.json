@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "CloudConfig": {
+      "title": "CloudConfig",
+      "description": "End-to-end encrypted SSH VPN profile exported with a 6-character + 8-emoji share code. Document ID is the SHA-256 hex digest of the canonical share code.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator who exported this config."
+        },
+        "label": {
+          "type": "string",
+          "description": "Short non-sensitive display label for the creator's export list."
+        },
+        "mode": {
+          "type": "string",
+          "description": "Connection mode wire identifier (e.g., ssh, edge-ssh, xray)."
+        },
+        "displayCode": {
+          "type": "string",
+          "description": "Formatted 6-char + 8-emoji code shown only in the creator's own list."
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "description": "Base64-encoded SVPN v1 AES-256-GCM encrypted bundle."
+        },
+        "lockEnabled": {
+          "type": "boolean",
+          "description": "True when the creator locked one or more config features."
+        },
+        "lockedFields": {
+          "type": "array",
+          "description": "Bounded list of ConfigLockField names locked by the creator."
+        },
+        "passphraseProtected": {
+          "type": "boolean",
+          "description": "True when an extra passphrase is required on top of the share code."
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds expiration timestamp."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Cloud config record schema version (1)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on modification via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "label",
+        "mode",
+        "displayCode",
+        "encryptedPayload",
+        "lockEnabled",
+        "lockedFields",
+        "passphraseProtected",
+        "schemaVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/cloud_configs/{codeHash}": {
+      "schema": {
+        "$ref": "#/entities/CloudConfig"
+      },
+      "description": "Encrypted cloud config bundles keyed by SHA-256 hex digest of the canonical 6-char + 8-emoji share code."
+    }
+  }
+}

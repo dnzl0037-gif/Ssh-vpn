@@ -1,0 +1,82 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCodeHash(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]+$');
+    }
+
+    function isValidCloudConfig(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+        data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 32 &&
+        data.displayCode is string && data.displayCode.size() >= 10 && data.displayCode.size() <= 80 &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 64 && data.encryptedPayload.size() <= 131072 &&
+        data.lockEnabled is bool &&
+        data.lockedFields is list && data.lockedFields.size() <= 12 &&
+        (data.lockedFields.size() == 0 || data.lockedFields[0] is string) &&
+        data.passphraseProtected is bool &&
+        (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs > 0)) &&
+        data.schemaVersion is int && data.schemaVersion == 1 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /cloud_configs/{codeHash} {
+      // Exact lookup by unguessable 64-char SHA-256 hash of 6-char + 8-emoji code (2^78 entropy).
+      // Payload is AES-256-GCM encrypted with the share code so DB admins/others cannot read secrets.
+      allow get: if isSignedIn() && isValidCodeHash(codeHash);
+
+      // List queries are strictly restricted to the creator's own exported configs.
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // Only the signed-in creator can publish a config under their own ownerUid.
+      allow create: if isSignedIn() &&
+        isValidCodeHash(codeHash) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'ownerUid', 'label', 'mode', 'displayCode', 'encryptedPayload',
+          'lockEnabled', 'lockedFields', 'passphraseProtected', 'schemaVersion',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerUid', 'label', 'mode', 'displayCode', 'encryptedPayload',
+          'lockEnabled', 'lockedFields', 'passphraseProtected', 'expiresAtMs',
+          'schemaVersion', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidCloudConfig(incoming());
+
+      // Only the creator can update mutable metadata (label/expiry) while preserving ownership & createdAt.
+      allow update: if isSignedIn() &&
+        isValidCodeHash(codeHash) &&
+        isValidCloudConfig(incoming()) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().displayCode == existing().displayCode &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'expiresAtMs', 'updatedAt']);
+
+      // Only the creator can delete/revoke their exported cloud config.
+      allow delete: if isSignedIn() &&
+        isValidCodeHash(codeHash) &&
+        existing().ownerUid == request.auth.uid;
+    }
+  }
+}

@@ -52,7 +52,12 @@ data class SshProfileConfig(
     val v2rayConfig: V2RayConfig? = null,
     val slowDnsConfig: SlowDnsConfig? = null,
     val eclipseConfig: EclipseConfig? = null,
-    val rawConfigText: String? = null
+    val rawConfigText: String? = null,
+    // Granular lock policy (empty list with isLocked=true means legacy full lock)
+    val lockedFields: List<String> = emptyList(),
+    // Optional Edge SSH metadata fields (stored only; raw packet spoofing is not active on non-root sockets)
+    val edgeFakeSni: String? = null,
+    val edgeFakeTtl: Int? = null
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 2
@@ -105,7 +110,22 @@ data class StoredProfile(
         else -> connectionMode.displayName
     }
 
-    fun displayTitle(): String = if (isLocked) {
+    val lockedFields: List<String>
+        get() = config.lockedFields
+
+    fun isFieldLocked(field: ConfigLockField): Boolean =
+        ConfigLockField.isFieldLocked(field, isLocked, config.lockedFields)
+
+    val isFullyLocked: Boolean
+        get() = ConfigLockField.isFullyLocked(isLocked, config.lockedFields)
+
+    val isReExportBlocked: Boolean
+        get() = isLocked && (
+            config.lockedFields.isEmpty() ||
+                ConfigLockField.isFieldLocked(ConfigLockField.RE_EXPORT, isLocked, config.lockedFields)
+            )
+
+    fun displayTitle(): String = if (isFullyLocked) {
         "Locked configuration"
     } else {
         val fallback = when (connectionMode) {
@@ -126,8 +146,11 @@ data class StoredProfile(
         config.remarks.ifBlank { fallback }
     }
 
-    fun displaySubtitle(): String = if (isLocked) {
+    fun displaySubtitle(): String = if (isFullyLocked) {
         "${modeBadgeLabel()} • Protected metadata"
+    } else if (isFieldLocked(ConfigLockField.SERVER_HOST_PORT) || isFieldLocked(ConfigLockField.CREDENTIALS)) {
+        val lockedCount = config.lockedFields.size
+        "${modeBadgeLabel()} • $lockedCount feature(s) locked by creator"
     } else {
         when (connectionMode) {
             ConnectionMode.XRAY -> {

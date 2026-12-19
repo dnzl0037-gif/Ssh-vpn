@@ -68,6 +68,9 @@ interface ProfileDao {
 
     @Query("DELETE FROM encrypted_profiles WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM encrypted_profiles")
+    suspend fun deleteAll()
 }
 
 @Dao

@@ -28,7 +28,7 @@ class LocalSocks5Server(
     private val openUpstreamChannel: (destHost: String, destPort: Int) -> Pair<InputStream, OutputStream>?,
     private val onBytesDownloaded: (Long) -> Unit,
     private val onBytesUploaded: (Long) -> Unit,
-    private val maxConcurrentClients: Int = 64
+    private val maxConcurrentClients: Int = 192
 ) : Closeable {
 
     private val running = AtomicBoolean(false)
@@ -82,6 +82,8 @@ class LocalSocks5Server(
         try {
             client.soTimeout = HANDSHAKE_TIMEOUT_MS
             client.tcpNoDelay = true
+            runCatching { client.receiveBufferSize = 256 * 1024 }
+            runCatching { client.sendBufferSize = 256 * 1024 }
             val input = DataInputStream(client.getInputStream())
             val output = client.getOutputStream()
 
@@ -196,7 +198,9 @@ class LocalSocks5Server(
                 val read = source.read(buffer)
                 if (read <= 0) break
                 dest.write(buffer, 0, read)
-                dest.flush()
+                if (source.available() == 0) {
+                    dest.flush()
+                }
                 onBytes(read.toLong())
             }
         } catch (_: IOException) {
@@ -246,6 +250,6 @@ class LocalSocks5Server(
         const val REP_COMMAND_NOT_SUPPORTED = 0x07
         const val REP_ADDRESS_TYPE_NOT_SUPPORTED = 0x08
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
-        private const val RELAY_BUFFER_SIZE = 16 * 1024
+        private const val RELAY_BUFFER_SIZE = 64 * 1024
     }
 }

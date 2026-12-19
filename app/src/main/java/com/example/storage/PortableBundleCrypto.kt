@@ -23,7 +23,8 @@ data class BundlePayload(
     val isLocked: Boolean = false,
     val isDeviceBound: Boolean = false,
     val boundInstallIdHash: String? = null,
-    val expiresAtUtcEpochMs: Long? = null
+    val expiresAtUtcEpochMs: Long? = null,
+    val lockedFields: List<String> = emptyList()
 )
 
 sealed class BundleDecodeException(message: String, cause: Throwable? = null) :

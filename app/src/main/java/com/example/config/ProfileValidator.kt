@@ -42,7 +42,11 @@ object ProfileValidator {
         "tlsVersion", "alpn", "certPinSha256", "allowInsecureWithPin",
         "separateSniHost", "customPayloadEnabled",
         // v2 config-only mode payloads
-        "v2rayConfig", "slowDnsConfig", "eclipseConfig", "rawConfigText"
+        "v2rayConfig", "slowDnsConfig", "eclipseConfig", "rawConfigText",
+        // granular export lock policy
+        "lockedFields",
+        // optional Edge SSH metadata
+        "edgeFakeSni", "edgeFakeTtl"
     )
 
     private val allowedTokens = setOf("[host]", "[port]", "[crlf]", "[lf]")
@@ -323,6 +327,15 @@ object ProfileValidator {
                 "$.pinnedHostKeySha256",
                 "Must match OpenSSH fingerprint format SHA256:<base64>."
             )
+        }
+
+        val fakeSni = config.edgeFakeSni?.trim()?.takeIf { it.isNotEmpty() }
+        if (fakeSni != null && (fakeSni.length > MAX_HOST_LENGTH || hasControlChars(fakeSni) || fakeSni.contains(' '))) {
+            issues += ValidationIssue("$.edgeFakeSni", "Invalid Fake SNI value.")
+        }
+        val fakeTtl = config.edgeFakeTtl
+        if (fakeTtl != null && fakeTtl !in 1..255) {
+            issues += ValidationIssue("$.edgeFakeTtl", "TTL must be between 1 and 255.")
         }
     }
 

@@ -11,16 +11,19 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Random
 
 /**
- * Minimal, genuine RFC 6455 client WebSocket adapter wrapping an already-connected
+ * High-throughput RFC 6455 client WebSocket adapter wrapping an already-connected
  * TCP or TLS [Socket] so JSch can run SSH directly inside binary WebSocket frames.
  *
- * - Sends HTTP/1.1 Upgrade request with configurable `path` and `Host` header (allows
- *   distinct CDN Host header vs. TLS SNI).
- * - Validates `101` status and exact `Sec-WebSocket-Accept` digest.
- * - Masks all client-to-server frames (per RFC 6455 §5.3).
- * - Auto-responds to server Ping frames with masked Pong frames.
+ * Performance design for Edge SSH:
+ * - 64 KB BufferedInputStream on the underlying socket to minimize read syscalls.
+ * - Single-frame fast path avoids ByteArrayOutputStream allocation on unfragmented frames.
+ * - Single contiguous frame buffer write per outgoing frame eliminates triple TLS records
+ *   and halves per-packet heap allocations.
+ * - 64 KB max outgoing frame size reduces framing overhead on bulk downloads/uploads.
+ * - Thread-local fast masking PRNG seeded from SecureRandom once per socket connection.
  */
 class WebSocketTunnelSocket(
     private val underlying: Socket,
@@ -28,11 +31,11 @@ class WebSocketTunnelSocket(
 ) : Socket() {
 
     private val writeLock = Any()
-    private val random = SecureRandom()
+    private val maskRng = Random(SecureRandom().nextLong())
     private val rawOut: OutputStream = underlying.getOutputStream()
 
     private val wsInputStream = object : InputStream() {
-        private var currentPayload = ByteArray(0)
+        private var currentPayload = EMPTY_BYTES
         private var offset = 0
         private var closed = false
 
@@ -59,16 +62,18 @@ class WebSocketTunnelSocket(
             return toCopy
         }
 
+        override fun available(): Int = (currentPayload.size - offset).coerceAtLeast(0)
+
         override fun close() {
             closed = true
             this@WebSocketTunnelSocket.close()
         }
 
         private fun readNextDataFrame(): ByteArray? {
-            val assembled = ByteArrayOutputStream()
+            var assembled: ByteArrayOutputStream? = null
             while (true) {
                 val h0 = bufferedIn.read()
-                if (h0 == -1) return if (assembled.size() > 0) assembled.toByteArray() else null
+                if (h0 == -1) return assembled?.takeIf { it.size() > 0 }?.toByteArray()
                 val h1 = bufferedIn.read()
                 if (h1 == -1) return null
 
@@ -96,24 +101,45 @@ class WebSocketTunnelSocket(
                 val maskKey = if (masked) readFully(4) else null
                 val payload = readFully(length.toInt())
                 if (maskKey != null) {
-                    for (i in payload.indices) {
-                        payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                    val m0 = maskKey[0].toInt()
+                    val m1 = maskKey[1].toInt()
+                    val m2 = maskKey[2].toInt()
+                    val m3 = maskKey[3].toInt()
+                    var i = 0
+                    val end = payload.size
+                    while (i + 3 < end) {
+                        payload[i] = (payload[i].toInt() xor m0).toByte()
+                        payload[i + 1] = (payload[i + 1].toInt() xor m1).toByte()
+                        payload[i + 2] = (payload[i + 2].toInt() xor m2).toByte()
+                        payload[i + 3] = (payload[i + 3].toInt() xor m3).toByte()
+                        i += 4
+                    }
+                    while (i < end) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                        i++
                     }
                 }
 
                 when (opcode) {
                     0x08 -> { // Close
-                        return if (assembled.size() > 0) assembled.toByteArray() else null
+                        return assembled?.takeIf { it.size() > 0 }?.toByteArray()
                     }
                     0x09 -> { // Ping -> reply with Pong
-                        sendFrame(0x0A, payload)
+                        sendFrame(0x0A, payload, 0, payload.size)
                     }
                     0x0A -> { // Pong -> ignore
                     }
                     0x00, 0x01, 0x02 -> { // Continuation / Text / Binary
-                        assembled.write(payload)
-                        if (fin && assembled.size() > 0) {
-                            return assembled.toByteArray()
+                        if (assembled == null && fin) {
+                            if (payload.isNotEmpty()) return payload
+                        } else {
+                            val out = assembled ?: ByteArrayOutputStream(payload.size.coerceAtLeast(256)).also {
+                                assembled = it
+                            }
+                            out.write(payload)
+                            if (fin && out.size() > 0) {
+                                return out.toByteArray()
+                            }
                         }
                     }
                     else -> {
@@ -130,6 +156,7 @@ class WebSocketTunnelSocket(
         }
 
         private fun readFully(count: Int): ByteArray {
+            if (count == 0) return EMPTY_BYTES
             val buf = ByteArray(count)
             var pos = 0
             while (pos < count) {
@@ -152,8 +179,7 @@ class WebSocketTunnelSocket(
             var remaining = len
             while (remaining > 0) {
                 val chunk = minOf(remaining, MAX_OUT_CHUNK_BYTES)
-                val slice = b.copyOfRange(pos, pos + chunk)
-                sendFrame(0x02, slice) // Binary frame
+                sendFrame(0x02, b, pos, chunk) // Binary frame, zero intermediate slice copy
                 pos += chunk
                 remaining -= chunk
             }
@@ -164,46 +190,71 @@ class WebSocketTunnelSocket(
         }
 
         override fun close() {
-            runCatching { sendFrame(0x08, ByteArray(0)) }
+            runCatching { sendFrame(0x08, EMPTY_BYTES, 0, 0) }
             this@WebSocketTunnelSocket.close()
         }
     }
 
-    private fun sendFrame(opcode: Int, payload: ByteArray) {
-        val mask = ByteArray(4).also { random.nextBytes(it) }
-        val len = payload.size
-        val header = when {
-            len <= 125 -> byteArrayOf((0x80 or opcode).toByte(), (0x80 or len).toByte())
-            len <= 65535 -> byteArrayOf(
-                (0x80 or opcode).toByte(),
-                (0x80 or 126).toByte(),
-                ((len ushr 8) and 0xFF).toByte(),
-                (len and 0xFF).toByte()
-            )
+    private fun sendFrame(opcode: Int, payload: ByteArray, srcOffset: Int, len: Int) {
+        val headerLen = when {
+            len <= 125 -> 2
+            len <= 65535 -> 4
+            else -> 10
+        }
+        val frame = ByteArray(headerLen + 4 + len)
+        frame[0] = (0x80 or opcode).toByte()
+        when (headerLen) {
+            2 -> frame[1] = (0x80 or len).toByte()
+            4 -> {
+                frame[1] = (0x80 or 126).toByte()
+                frame[2] = ((len ushr 8) and 0xFF).toByte()
+                frame[3] = (len and 0xFF).toByte()
+            }
             else -> {
                 val l = len.toLong()
-                byteArrayOf(
-                    (0x80 or opcode).toByte(),
-                    (0x80 or 127).toByte(),
-                    ((l ushr 56) and 0xFF).toByte(),
-                    ((l ushr 48) and 0xFF).toByte(),
-                    ((l ushr 40) and 0xFF).toByte(),
-                    ((l ushr 32) and 0xFF).toByte(),
-                    ((l ushr 24) and 0xFF).toByte(),
-                    ((l ushr 16) and 0xFF).toByte(),
-                    ((l ushr 8) and 0xFF).toByte(),
-                    (l and 0xFF).toByte()
-                )
+                frame[1] = (0x80 or 127).toByte()
+                frame[2] = ((l ushr 56) and 0xFF).toByte()
+                frame[3] = ((l ushr 48) and 0xFF).toByte()
+                frame[4] = ((l ushr 40) and 0xFF).toByte()
+                frame[5] = ((l ushr 32) and 0xFF).toByte()
+                frame[6] = ((l ushr 24) and 0xFF).toByte()
+                frame[7] = ((l ushr 16) and 0xFF).toByte()
+                frame[8] = ((l ushr 8) and 0xFF).toByte()
+                frame[9] = (l and 0xFF).toByte()
             }
         }
-        val masked = ByteArray(len)
-        for (i in 0 until len) {
-            masked[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
-        }
+
         synchronized(writeLock) {
-            rawOut.write(header)
-            rawOut.write(mask)
-            rawOut.write(masked)
+            val maskBits = maskRng.nextInt()
+            val m0 = (maskBits ushr 24) and 0xFF
+            val m1 = (maskBits ushr 16) and 0xFF
+            val m2 = (maskBits ushr 8) and 0xFF
+            val m3 = maskBits and 0xFF
+            frame[headerLen] = m0.toByte()
+            frame[headerLen + 1] = m1.toByte()
+            frame[headerLen + 2] = m2.toByte()
+            frame[headerLen + 3] = m3.toByte()
+
+            val dstStart = headerLen + 4
+            var i = 0
+            while (i + 3 < len) {
+                frame[dstStart + i] = (payload[srcOffset + i].toInt() xor m0).toByte()
+                frame[dstStart + i + 1] = (payload[srcOffset + i + 1].toInt() xor m1).toByte()
+                frame[dstStart + i + 2] = (payload[srcOffset + i + 2].toInt() xor m2).toByte()
+                frame[dstStart + i + 3] = (payload[srcOffset + i + 3].toInt() xor m3).toByte()
+                i += 4
+            }
+            while (i < len) {
+                val m = when (i and 3) {
+                    0 -> m0
+                    1 -> m1
+                    2 -> m2
+                    else -> m3
+                }
+                frame[dstStart + i] = (payload[srcOffset + i].toInt() xor m).toByte()
+                i++
+            }
+            rawOut.write(frame)
             rawOut.flush()
         }
     }
@@ -223,7 +274,9 @@ class WebSocketTunnelSocket(
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val MAX_HEADER_BYTES = 8 * 1024
         private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
-        private const val MAX_OUT_CHUNK_BYTES = 32 * 1024
+        private const val MAX_OUT_CHUNK_BYTES = 64 * 1024
+        private const val SOCKET_READ_BUFFER_BYTES = 64 * 1024
+        private val EMPTY_BYTES = ByteArray(0)
 
         @Throws(IOException::class)
         fun upgrade(
@@ -256,7 +309,7 @@ class WebSocketTunnelSocket(
             out.write(req.toByteArray(StandardCharsets.US_ASCII))
             out.flush()
 
-            val bufferedIn = BufferedInputStream(socket.getInputStream())
+            val bufferedIn = BufferedInputStream(socket.getInputStream(), SOCKET_READ_BUFFER_BYTES)
             val headerBytes = ByteArrayOutputStream()
             var prev3 = 0
             var prev2 = 0
