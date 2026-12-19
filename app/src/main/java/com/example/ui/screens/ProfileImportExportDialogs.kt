@@ -66,7 +66,6 @@ import androidx.compose.ui.unit.sp
 import com.example.cloud.CloudConfigCode
 import com.example.cloud.CloudConfigRecord
 import com.example.cloud.CloudExportResult
-import com.example.cloud.GoogleSignInButton
 import com.example.config.ConfigLockField
 import com.example.config.StoredProfile
 import com.example.storage.HardwareId
@@ -165,13 +164,13 @@ fun ImportProfileDialog(
                     )
                 } else {
                     Text(
-                        "Enter the 6-character + 8-emoji Cloud Config code shared by the creator.",
+                        "Enter the 20-character Cloud Config code shared by the creator.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (!cloudSignedIn) {
                         CloudSignInCard(
-                            description = "Sign in with Google to fetch encrypted Cloud Configs.",
+                            description = "Preparing your secure Cloud Config session…",
                             onAuthSuccess = onAuthSuccess,
                             onAuthError = onAuthError
                         )
@@ -180,7 +179,7 @@ fun ImportProfileDialog(
                             value = cloudCodeInput,
                             onValueChange = { cloudCodeInput = it },
                             label = { Text("Cloud Config Code") },
-                            placeholder = { Text("AB3K9P • 🔥🚀🛡⚡🌐🔑💎🛰") },
+                            placeholder = { Text("AB3K9P7Q2R8T4V6W9X3Z") },
                             singleLine = false,
                             maxLines = 2,
                             trailingIcon = {
@@ -196,9 +195,9 @@ fun ImportProfileDialog(
                             },
                             supportingText = {
                                 val status = if (parsedCloudCode != null) {
-                                    "Valid code: 6/6 text • 8/8 emojis"
+                                    "Valid code: 20/20 characters"
                                 } else {
-                                    "$charCount/6 text • $emojiCount/8 emojis"
+                                    "$charCount/20 characters"
                                 }
                                 Text(
                                     text = status,
@@ -543,13 +542,13 @@ fun ExportProfileDialog(
                     if (exportTab == 0) {
                         if (!cloudSignedIn) {
                             CloudSignInCard(
-                                description = "Sign in with Google to generate a randomized 6-text + 8-emoji Cloud Config code.",
+                                description = "Sign in with Google to generate a randomized 20-character Cloud Config code.",
                                 onAuthSuccess = onAuthSuccess,
                                 onAuthError = onAuthError
                             )
                         } else {
                             Text(
-                                "Generates a randomized 6-character + 8-emoji code. Payload is end-to-end encrypted with AES-256-GCM before upload.",
+                                "Generates a randomized 20-character code. Payload is end-to-end encrypted with AES-256-GCM before upload.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -767,22 +766,13 @@ private fun CloudSignInCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            GoogleSignInButton(
-                onAuthSuccess = onAuthSuccess,
-                onAuthError = onAuthError,
-                modifier = Modifier.fillMaxWidth()
-            )
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -811,7 +801,7 @@ fun MyCloudExportsDialog(
             ) {
                 if (!cloudSignedIn) {
                     CloudSignInCard(
-                        description = "Sign in with Google to view or revoke your uploaded Cloud Configs.",
+                        description = "Preparing your secure Cloud Config session…",
                         onAuthSuccess = onAuthSuccess,
                         onAuthError = onAuthError
                     )
