@@ -19,7 +19,7 @@ jobs:
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     steps:
       - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4
 
       - name: Verify signing secrets are present
         run: |
@@ -29,13 +29,16 @@ jobs:
           fi
 
       - name: Set up JDK 21
-        uses: actions/setup-java@7a6d8a8234af8eb26422e83e85805789b08252b4 # v4.6.0
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@af1da67850ed9a4cedd57bfd976089dd991e2582 # v4.2.2
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
 
       - name: Decode release keystore
         run: |
@@ -58,7 +61,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/release.jks"
 
       - name: Upload signed release APK
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        uses: actions/upload-artifact@v4
         with:
           name: ssh-vpn-release-apk
           path: |
@@ -67,7 +70,7 @@ jobs:
 
       - name: Attach to GitHub Release (tag pushes)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191 # v2.0.8
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             app/build/outputs/apk/release/app-release.apk

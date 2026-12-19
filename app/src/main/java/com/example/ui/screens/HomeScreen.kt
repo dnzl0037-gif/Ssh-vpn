@@ -1,18 +1,31 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +51,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsEthernet
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -52,17 +64,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,12 +90,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.config.StoredProfile
 import com.example.stats.LiveStatsSnapshot
 import com.example.ui.FormatUtils
 import com.example.ui.theme.LocalVpnColors
 import com.example.vpn.VpnRuntimeSnapshot
 import com.example.vpn.VpnState
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -103,7 +125,7 @@ fun HomeScreen(
 
     val stateColor by animateColorAsState(
         targetValue = stateColorTarget,
-        animationSpec = if (reducedMotion) tween(0) else spring(stiffness = 380f),
+        animationSpec = if (reducedMotion) tween(0) else spring(stiffness = Spring.StiffnessLow),
         label = "vpnStateColor"
     )
 
@@ -116,28 +138,117 @@ fun HomeScreen(
         is VpnState.Error -> Icons.Rounded.ErrorOutline
     }
 
-    val isPulsing = !reducedMotion && (
-        snapshot.state is VpnState.Connecting ||
-            snapshot.state is VpnState.Reconnecting ||
-            snapshot.state is VpnState.PreparingPermission ||
-            snapshot.state is VpnState.Connected
-        )
+    val isConnectingState = snapshot.state is VpnState.Connecting ||
+        snapshot.state is VpnState.Reconnecting ||
+        snapshot.state is VpnState.PreparingPermission
+    val isDisconnectingState = snapshot.state is VpnState.Disconnecting
+    val isConnectedState = snapshot.state is VpnState.Connected
 
-    val pulseAlpha = if (isPulsing) {
-        val transition = rememberInfiniteTransition(label = "pulse")
-        val anim by transition.animateFloat(
-            initialValue = 0.22f,
-            targetValue = 0.55f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (snapshot.state is VpnState.Connected) 2200 else 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "pulseAlpha"
-        )
-        anim
-    } else {
-        0.22f
+    // Track state transitions for one-shot connect burst & stop collapse animations
+    var previousState by remember { mutableStateOf(snapshot.state) }
+    val rippleProgress = remember { Animatable(0f) }
+    val rippleAlpha = remember { Animatable(0f) }
+    val buttonPopScale = remember { Animatable(1f) }
+    var burstColor by remember { mutableStateOf(vpnColors.connected) }
+    var isCollapseBurst by remember { mutableStateOf(false) }
+
+    LaunchedEffect(snapshot.state, reducedMotion) {
+        val prev = previousState
+        val curr = snapshot.state
+        previousState = curr
+
+        if (reducedMotion || prev::class == curr::class) return@LaunchedEffect
+
+        val transitionedToConnected = curr is VpnState.Connected
+        val transitionedToStopping = curr is VpnState.Disconnecting ||
+            (curr is VpnState.Disconnected && (prev is VpnState.Connected || prev is VpnState.Connecting || prev is VpnState.Degraded || prev is VpnState.Reconnecting || prev is VpnState.Disconnecting))
+
+        when {
+            transitionedToConnected -> {
+                burstColor = vpnColors.connected
+                isCollapseBurst = false
+                rippleProgress.snapTo(0f)
+                rippleAlpha.snapTo(0.85f)
+                launch {
+                    rippleProgress.animateTo(1f, tween(durationMillis = 780, easing = FastOutSlowInEasing))
+                }
+                launch {
+                    rippleAlpha.animateTo(0f, tween(durationMillis = 780, easing = FastOutSlowInEasing))
+                }
+                launch {
+                    buttonPopScale.snapTo(0.92f)
+                    buttonPopScale.animateTo(
+                        targetValue = 1.07f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                    )
+                    buttonPopScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow)
+                    )
+                }
+            }
+            transitionedToStopping -> {
+                burstColor = if (curr is VpnState.Disconnecting) vpnColors.disconnecting else vpnColors.disconnected
+                isCollapseBurst = true
+                rippleProgress.snapTo(1f)
+                rippleAlpha.snapTo(0.75f)
+                launch {
+                    rippleProgress.animateTo(0f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                }
+                launch {
+                    rippleAlpha.animateTo(0f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                }
+                launch {
+                    buttonPopScale.animateTo(0.91f, tween(durationMillis = 160))
+                    buttonPopScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+                    )
+                }
+            }
+        }
     }
+
+    // Continuous radar sweep & breathing animations
+    val infiniteTransition = rememberInfiniteTransition(label = "vpnLoopTransition")
+    val radarAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "radarAngle"
+    )
+    val breatheScale by infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breatheScale"
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.18f,
+        targetValue = 0.56f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (isConnectedState) 2100 else 850,
+                easing = FastOutSlowInEasing
+            ),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !reducedMotion) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "pressScale"
+    )
 
     val isActiveSession = snapshot.state is VpnState.Connected || snapshot.state is VpnState.Degraded
     val actionHint = when (snapshot.state) {
@@ -161,20 +272,22 @@ fun HomeScreen(
             modifier = Modifier.widthIn(max = 560.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar identity + status pill
+            // Top bar with updated cloud logo + status pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
+                    Image(
+                        painter = painterResource(id = R.drawable.ssh_vpn_logo),
+                        contentDescription = "SSH VPN logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         text = "SSH VPN",
                         style = MaterialTheme.typography.headlineSmall,
@@ -194,42 +307,123 @@ fun HomeScreen(
                             imageVector = stateIcon,
                             contentDescription = null,
                             tint = stateColor,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier
+                                .size(15.dp)
+                                .graphicsLayer {
+                                    rotationZ = when {
+                                        reducedMotion -> 0f
+                                        isConnectingState -> radarAngle
+                                        isDisconnectingState -> -radarAngle
+                                        else -> 0f
+                                    }
+                                }
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = snapshot.state.displayLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = stateColor
-                        )
+                        AnimatedContent(
+                            targetState = snapshot.state.displayLabel,
+                            transitionSpec = {
+                                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                else (fadeIn(tween(180)) + scaleIn(initialScale = 0.9f)) togetherWith
+                                    (fadeOut(tween(120)) + scaleOut(targetScale = 0.9f))
+                            },
+                            label = "statusPillLabel"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = stateColor
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(28.dp))
 
-            // Hero Circular Connect/Disconnect Control
+            // Hero Circular Connect/Disconnect Control with animated rings
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(236.dp)
+                    .size(252.dp)
                     .semantics {
                         contentDescription = snapshot.state.contentDescription
                     }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeW = 3.dp.toPx()
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val maxR = size.minDimension / 2f - 4.dp.toPx()
+                    val innerBaseR = maxR - 18.dp.toPx()
+
+                    // Outer ambient ring (breathes softly when connected)
+                    val ambientScale = if (!reducedMotion && (isConnectedState || isConnectingState)) breatheScale else 1f
                     drawCircle(
-                        color = stateColor.copy(alpha = pulseAlpha * 0.6f),
-                        radius = size.minDimension / 2f - strokeW,
-                        style = Stroke(width = strokeW)
+                        color = stateColor.copy(
+                            alpha = if (!reducedMotion && (isConnectedState || isConnectingState || isDisconnectingState)) {
+                                pulseAlpha * 0.42f
+                            } else {
+                                0.18f
+                            }
+                        ),
+                        radius = (maxR * ambientScale).coerceAtMost(maxR),
+                        center = center,
+                        style = Stroke(width = 2.5.dp.toPx())
                     )
+
+                    // Inner halo ring
                     drawCircle(
-                        color = stateColor.copy(alpha = pulseAlpha),
-                        radius = size.minDimension / 2f - 18.dp.toPx(),
-                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                        color = stateColor.copy(
+                            alpha = if (!reducedMotion && (isConnectedState || isConnectingState)) pulseAlpha else 0.25f
+                        ),
+                        radius = innerBaseR,
+                        center = center,
+                        style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
                     )
+
+                    // Connecting / Disconnecting sweeping radar arcs
+                    if (!reducedMotion && (isConnectingState || isDisconnectingState)) {
+                        val arcDiameter = (innerBaseR + 8.dp.toPx()) * 2f
+                        val topLeft = Offset(center.x - arcDiameter / 2f, center.y - arcDiameter / 2f)
+                        val sweep = if (isDisconnectingState) -95f else 95f
+                        val start = if (isDisconnectingState) -radarAngle else radarAngle
+                        drawArc(
+                            color = stateColor,
+                            startAngle = start,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = Size(arcDiameter, arcDiameter),
+                            style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = stateColor.copy(alpha = 0.55f),
+                            startAngle = start + 180f,
+                            sweepAngle = sweep * 0.6f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = Size(arcDiameter, arcDiameter),
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // One-shot expanding shockwave (on Connected) or contracting collapse ring (on Stop)
+                    if (rippleAlpha.value > 0.01f) {
+                        val progress = rippleProgress.value
+                        val ringRadius = innerBaseR * 0.78f + (maxR - innerBaseR * 0.78f) * progress
+                        drawCircle(
+                            color = burstColor.copy(alpha = rippleAlpha.value),
+                            radius = ringRadius,
+                            center = center,
+                            style = Stroke(
+                                width = if (isCollapseBurst) {
+                                    (4.dp.toPx() + 6.dp.toPx() * (1f - progress))
+                                } else {
+                                    (8.dp.toPx() * (1f - progress)).coerceAtLeast(1.5.dp.toPx())
+                                }
+                            )
+                        )
+                    }
                 }
+
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
@@ -237,9 +431,16 @@ fun HomeScreen(
                     tonalElevation = 4.dp,
                     modifier = Modifier
                         .size(176.dp)
+                        .graphicsLayer {
+                            val s = pressScale * buttonPopScale.value
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .testTag("main_connect_button")
                         .clickable(
+                            interactionSource = interactionSource,
+                            indication = androidx.compose.material3.ripple(bounded = true),
                             role = Role.Button,
                             onClick = onMainButtonClick
                         )
@@ -249,19 +450,47 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(
-                            imageVector = stateIcon,
-                            contentDescription = snapshot.state.displayLabel,
-                            tint = stateColor,
-                            modifier = Modifier.size(54.dp)
-                        )
+                        AnimatedContent(
+                            targetState = stateIcon,
+                            transitionSpec = {
+                                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                else (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(180))) togetherWith
+                                    (scaleOut(tween(120)) + fadeOut(tween(120)))
+                            },
+                            label = "heroStateIcon"
+                        ) { icon ->
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = snapshot.state.displayLabel,
+                                tint = stateColor,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .graphicsLayer {
+                                        rotationZ = when {
+                                            reducedMotion -> 0f
+                                            isConnectingState -> radarAngle
+                                            isDisconnectingState -> -radarAngle
+                                            else -> 0f
+                                        }
+                                    }
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = snapshot.state.displayLabel.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = stateColor
-                        )
+                        AnimatedContent(
+                            targetState = snapshot.state.displayLabel.uppercase(),
+                            transitionSpec = {
+                                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                else fadeIn(tween(200)) togetherWith fadeOut(tween(120))
+                            },
+                            label = "heroStateLabel"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = stateColor
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = actionHint,

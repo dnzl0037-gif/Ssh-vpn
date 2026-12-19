@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ssh_vpn_icon_fg_1797689093540"
+        android:drawable="@drawable/ssh_vpn_logo"
         android:gravity="center" />
 </layer-list>
