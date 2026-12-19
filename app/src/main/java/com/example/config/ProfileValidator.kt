@@ -185,7 +185,7 @@ object ProfileValidator {
         }
 
         when (mode) {
-            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> validateSshFields(config, protocol, issues)
+            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> validateSshFields(config, protocol, mode, issues)
             ConnectionMode.XRAY -> validateV2RayConfig(config.v2rayConfig, issues)
             ConnectionMode.SLOW_DNS -> validateSlowDnsConfig(config, issues)
             ConnectionMode.ECLIPSE -> validateEclipseConfig(config.eclipseConfig, issues)
@@ -210,8 +210,13 @@ object ProfileValidator {
         }
 
         return if (issues.isEmpty()) {
-            val normalizedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
-            val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || normalizedMethod.usesTls
+            val storedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
+            val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || storedMethod.usesTls
+            val normalizedMethod = if (mode == ConnectionMode.EDGE_SSH) {
+                if (effectiveTls) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
+            } else {
+                storedMethod
+            }
             ValidationResult.Valid(
                 config.copy(
                     schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
@@ -240,6 +245,7 @@ object ProfileValidator {
     private fun validateSshFields(
         config: SshProfileConfig,
         protocol: ProtocolType?,
+        mode: ConnectionMode,
         issues: MutableList<ValidationIssue>
     ) {
         val host = config.host.trim()
@@ -268,8 +274,13 @@ object ProfileValidator {
             issues += ValidationIssue("$.sshPassword", "Password exceeds maximum allowed length ($MAX_PASSWORD_LENGTH).")
         }
 
-        val method = SshConnectionMethod.fromWireType(config.connectionMethod)
-        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || method.usesTls
+        val storedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
+        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || storedMethod.usesTls
+        val method = if (mode == ConnectionMode.EDGE_SSH) {
+            if (effectiveTls) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
+        } else {
+            storedMethod
+        }
         val sni = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() }
         if (!effectiveTls && sni != null) {
             issues += ValidationIssue(
@@ -293,7 +304,9 @@ object ProfileValidator {
         }
 
         val wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }
-        if (wsPath != null && (!wsPath.startsWith("/") || hasControlChars(wsPath) || wsPath.contains(' '))) {
+        if (mode != ConnectionMode.EDGE_SSH && method.usesWebSocket &&
+            wsPath != null && (!wsPath.startsWith("/") || hasControlChars(wsPath) || wsPath.contains(' '))
+        ) {
             issues += ValidationIssue("$.wsPath", "WebSocket path must start with '/' and contain no spaces or control characters.")
         }
 
