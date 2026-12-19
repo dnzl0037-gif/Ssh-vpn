@@ -98,7 +98,7 @@ class WebSocketTunnelSocketTest {
             server.accept().use { client ->
                 readHeaders(client.getInputStream())
                 client.getOutputStream().write(
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 404 Not Found\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n"
                         .toByteArray(StandardCharsets.US_ASCII)
                 )
                 client.getOutputStream().flush()
@@ -116,6 +116,8 @@ class WebSocketTunnelSocketTest {
                     assertEquals("edge.example.com", e.hostHeader)
                     assertTrue(e.message!!.contains("edge.example.com"))
                     assertTrue(e.message!!.contains("path=/"))
+                    assertTrue(e.message!!.contains("Server: nginx"))
+                    assertTrue(e.message!!.contains("Content-Type: text/html"))
                 }
             }
             serverFuture.get()
