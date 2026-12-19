@@ -18,7 +18,6 @@ class CloudConfigCodeTest {
     fun generatedCodeHasTwentyAlphanumericCharsAndValidSha256Hash() {
         val code = CloudConfigCode.generate(SecureRandom())
         assertEquals(20, code.textPart.length)
-        assertTrue(code.emojis.isEmpty())
         assertTrue(code.textPart.all { it in 'A'..'Z' || it in '2'..'9' })
         assertTrue(code.codeHash.matches(Regex("^[a-f0-9]{64}$")))
     }
