@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 data class MainUiMessage(
     val text: String,
@@ -123,6 +124,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching {
             Firebase.auth.addAuthStateListener(authStateListener)
+            viewModelScope.launch {
+                try {
+                    if (Firebase.auth.currentUser == null) {
+                        Firebase.auth.signInAnonymously().await()
+                    }
+                    refreshCloudAuthState()
+                } catch (error: Exception) {
+                    _message.value = MainUiMessage(
+                        "Cloud Config is unavailable: ${error.localizedMessage ?: "anonymous sign-in failed"}. Check Firebase Anonymous Authentication is enabled.",
+                        isError = true
+                    )
+                }
+            }
             if (!Firebase.auth.currentUser?.uid.isNullOrBlank()) {
                 startObservingMyCloudExports()
             }
