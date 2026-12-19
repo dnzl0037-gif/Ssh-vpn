@@ -102,7 +102,9 @@ fun ConnectionModeScreen(
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("connection_mode_list")
             ) {
                 items(ConnectionMode.entries, key = { it.wireType }) { mode ->
                     val isSelected = mode == selectedMode
