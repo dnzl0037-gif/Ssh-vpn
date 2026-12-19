@@ -182,7 +182,8 @@ class ProtectedSocketFactory(
     private fun resolveEffectiveMethod(): SshConnectionMethod {
         val explicit = config.resolvedMethod
         if (config.resolvedMode == ConnectionMode.EDGE_SSH && explicit == SshConnectionMethod.DIRECT) {
-            return if (config.tlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
+            // Edge SSH is an HTTP CONNECT tunnel (optionally inside TLS), never a WebSocket upgrade.
+            return if (config.tlsEnabled) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
         }
         return explicit
     }
