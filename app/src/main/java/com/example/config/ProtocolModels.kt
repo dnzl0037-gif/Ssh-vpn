@@ -25,7 +25,7 @@ enum class ConnectionMode(
     EDGE_SSH(
         wireType = "edge-ssh",
         displayName = "Edge SSH",
-        subtitle = "SSH over HTTP CONNECT with optional TLS and independent SNI & HTTP Host",
+        subtitle = "SSH over WebSocket / TLS with independent SNI & HTTP Host",
         isEngineImplemented = true,
         engineBadge = "Live Engine"
     ),
@@ -88,10 +88,9 @@ enum class ConnectionMode(
     ECLIPSE(
         wireType = "eclipse",
         displayName = "ECLIPSE",
-        subtitle = "SSH over ECLIPSE",
-        isEngineImplemented = false,
-        engineBadge = "Config Ready",
-        requiredCoreHint = "ECLIPSE native transport"
+        subtitle = "SSH over WebSocket / TLS with SNI, Host & ALPN",
+        isEngineImplemented = true,
+        engineBadge = "Live Engine"
     ),
     SSH_STRIPE(
         wireType = "ssh-stripe",

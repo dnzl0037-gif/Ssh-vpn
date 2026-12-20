@@ -25,7 +25,7 @@ class ProfileValidatorTest {
     }
 
     @Test
-    fun edgeSshLegacyWebSocketProfilesAreNormalizedToHttpConnect() {
+    fun edgeSshWebSocketProfilesStayWebSocketAndNormalizePath() {
         val plain = ProfileValidator.validate(
             SshProfileConfig(
                 connectionMode = ConnectionMode.EDGE_SSH.wireType,
@@ -34,14 +34,13 @@ class ProfileValidatorTest {
                 port = 443,
                 sshUsername = "user",
                 sshPassword = "pw",
-                wsPath = "legacy-invalid-ws-path"
+                wsPath = "ssh-ws"
             )
         )
         assertTrue(plain is ValidationResult.Valid)
-        assertEquals(
-            SshConnectionMethod.HTTP_PROXY.wireType,
-            (plain as ValidationResult.Valid).value.connectionMethod
-        )
+        val plainCfg = (plain as ValidationResult.Valid).value
+        assertEquals(SshConnectionMethod.WEBSOCKET.wireType, plainCfg.connectionMethod)
+        assertEquals("/ssh-ws", plainCfg.wsPath)
 
         val tls = ProfileValidator.validate(
             SshProfileConfig(
@@ -59,7 +58,7 @@ class ProfileValidatorTest {
         )
         assertTrue(tls is ValidationResult.Valid)
         assertEquals(
-            SshConnectionMethod.TLS_PROXY.wireType,
+            SshConnectionMethod.WEBSOCKET_TLS.wireType,
             (tls as ValidationResult.Valid).value.connectionMethod
         )
     }
@@ -229,8 +228,8 @@ class ProfileValidatorTest {
             sshHost = "ssh.example.com",
             sshPort = 22,
             tlsEnabled = true,
-            tlsServerName = "aedrjournal.org",
-            wsHostHeader = "scdn.onessh.net",
+            tlsServerName = "sni.example.com",
+            wsHostHeader = "cdn.example.com",
             sshUsername = "user",
             sshPassword = "pw"
         )
@@ -246,8 +245,8 @@ class ProfileValidatorTest {
         assertEquals(443, reloaded.port)
         assertEquals("ssh.example.com", reloaded.sshHost)
         assertEquals(22, reloaded.sshPort)
-        assertEquals("aedrjournal.org", reloaded.tlsServerName)
-        assertEquals("scdn.onessh.net", reloaded.wsHostHeader)
+        assertEquals("sni.example.com", reloaded.tlsServerName)
+        assertEquals("cdn.example.com", reloaded.wsHostHeader)
     }
 
 }

@@ -85,7 +85,7 @@ fun EdgeSshEditorScreen(
     var validationErrors by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun buildConfig(): SshProfileConfig {
-        val method = if (tlsEnabled) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
+        val method = if (tlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
         val raw = SshProfileConfig(
             schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
             type = if (tlsEnabled) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,

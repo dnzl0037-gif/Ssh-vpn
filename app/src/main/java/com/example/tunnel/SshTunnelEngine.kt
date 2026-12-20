@@ -42,10 +42,11 @@ class SshTunnelEngine(
     fun connect() {
         check(!closed.get()) { "SSH engine is already closed." }
 
+        val effectiveConfig = ProtectedSocketFactory.withEffectiveModeConfig(config)
         val jsch = JSch()
-        val s = jsch.getSession(config.sshUsername, config.host, config.port)
-        s.setPassword(config.sshPassword)
-        s.setSocketFactory(ProtectedSocketFactory(config, protectSocket, isLocked, resolveAddresses))
+        val s = jsch.getSession(effectiveConfig.sshUsername, effectiveConfig.host, effectiveConfig.port)
+        s.setPassword(effectiveConfig.sshPassword)
+        s.setSocketFactory(ProtectedSocketFactory(effectiveConfig, protectSocket, isLocked, resolveAddresses))
 
         val props = Properties().apply {
             // Host key checking is enforced by our UserInfo/HostKey verifier below
@@ -122,10 +123,10 @@ class SshTunnelEngine(
                 LogSeverity.INFO,
                 "SSH",
                 isLocked,
-                "${config.host}:${config.port}",
+                "${effectiveConfig.host}:${effectiveConfig.port}",
                 "Opening protected SSH session..."
             )
-            s.connect(config.connectTimeoutSeconds * 1000)
+            s.connect(effectiveConfig.connectTimeoutSeconds * 1000)
 
             // Verify host key SHA-256 fingerprint if pinned or log fingerprint safely
             val serverHostKey = s.hostKey
@@ -153,7 +154,7 @@ class SshTunnelEngine(
                 LogSeverity.INFO,
                 "SSH",
                 isLocked,
-                "${config.host}:${config.port}",
+                "${effectiveConfig.host}:${effectiveConfig.port}",
                 "SSH session authenticated and ready for direct-tcpip forwarding."
             )
         } catch (e: Exception) {
@@ -168,7 +169,7 @@ class SshTunnelEngine(
                 .trim()
             val safeReason = when {
                 cleanedMessage.contains("UnknownHostException", ignoreCase = true) -> {
-                    val host = cleanedMessage.substringAfterLast(":").trim().ifEmpty { config.host }
+                    val host = cleanedMessage.substringAfterLast(":").trim().ifEmpty { effectiveConfig.host }
                     "Cannot resolve host '$host'. Check hostname spelling, mobile data/DNS, or disable other VPN apps."
                 }
                 cleanedMessage.contains("Auth fail", ignoreCase = true) ->

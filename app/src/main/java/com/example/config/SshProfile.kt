@@ -232,7 +232,7 @@ object ProtocolCapabilities {
             notes = "Strict platform TLS verification with selectable TLS version (1.2/1.3), ALPN (h2/http/1.1), SNI routing name, and optional SHA-256 leaf-cert pin."
         ),
         CapabilityRow(
-            protocol = "SSH over WebSocket & Edge SSH (WS/TLS)",
+            protocol = "SSH over WebSocket, Edge SSH & ECLIPSE (WS/TLS)",
             tcp = "Supported",
             udp = "Unsupported",
             ipv4 = "Supported",
@@ -262,7 +262,7 @@ object ProtocolCapabilities {
             notes = "Stores encrypted .ovpn and .conf profiles. Live tunneling requires bundling their respective native engines."
         ),
         CapabilityRow(
-            protocol = "SlowDNS / ECLIPSE / UDP Custom / QUICStorm / XHTTP / Stripe / EtherNova",
+            protocol = "SlowDNS / UDP Custom / QUICStorm / XHTTP / Stripe / EtherNova",
             tcp = "Config only",
             udp = "Config only",
             ipv4 = "Config only",

@@ -50,7 +50,7 @@ class ProtectedSocketFactoryTest {
         }
     }
     @Test
-    fun edgeSshLegacyWebSocketSettingIsForcedToHttpConnectWithoutUpgrade() {
+    fun edgeSshUsesWebSocketUpgradeWithSeparateHostHeader() {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val received = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
         val serverThread = Thread {
@@ -59,14 +59,26 @@ class ProtectedSocketFactoryTest {
                     java.io.InputStreamReader(accepted.getInputStream(), Charsets.US_ASCII)
                 )
                 val lines = mutableListOf<String>()
+                var wsKey = ""
                 while (true) {
                     val line = reader.readLine() ?: break
                     lines += line
+                    if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
+                        wsKey = line.substringAfter(":").trim()
+                    }
                     if (line.isEmpty()) break
                 }
                 received.set(lines)
+                val accept = computeWsAccept(wsKey)
                 accepted.getOutputStream().apply {
-                    write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    write(
+                        (
+                            "HTTP/1.1 101 Switching Protocols\r\n" +
+                                "Upgrade: websocket\r\n" +
+                                "Connection: Upgrade\r\n" +
+                                "Sec-WebSocket-Accept: $accept\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                    )
                     flush()
                 }
             }
@@ -76,14 +88,14 @@ class ProtectedSocketFactoryTest {
         try {
             val factory = ProtectedSocketFactory(
                 config = SshProfileConfig(
-                    host = "aedrjournal.org",
-                    port = 443,
+                    host = "127.0.0.1",
+                    port = server.localPort,
                     tlsEnabled = false,
-                    wsHostHeader = "scdn.onessh.net",
+                    wsHostHeader = "cdn.example.com",
                     connectionMode = ConnectionMode.EDGE_SSH.wireType,
-                    connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
-                    proxyHost = "127.0.0.1",
-                    proxyPort = server.localPort,
+                    connectionMethod = SshConnectionMethod.HTTP_PROXY.wireType,
+                    proxyHost = "",
+                    proxyPort = 80,
                     sshUsername = "test",
                     sshPassword = "pw"
                 ),
@@ -91,14 +103,13 @@ class ProtectedSocketFactoryTest {
                 isLocked = false
             )
 
-            factory.createSocket("aedrjournal.org", 443).close()
+            factory.createSocket("127.0.0.1", server.localPort).close()
             serverThread.join(3000)
 
             val request = received.get()
-            assertTrue(request.firstOrNull() == "CONNECT aedrjournal.org:443 HTTP/1.1")
-            assertTrue(request.any { it == "Host: scdn.onessh.net" })
-            assertFalse(request.any { it.startsWith("Upgrade:", ignoreCase = true) })
-            assertFalse(request.any { it.contains("websocket", ignoreCase = true) })
+            assertEquals("GET / HTTP/1.1", request.firstOrNull())
+            assertTrue(request.any { it.equals("Host: cdn.example.com", ignoreCase = true) })
+            assertTrue(request.any { it.equals("Upgrade: websocket", ignoreCase = true) })
         } finally {
             server.close()
             serverThread.join(1000)
@@ -108,14 +119,14 @@ class ProtectedSocketFactoryTest {
     @Test
     fun edgeSshKeepsTlsSniAndHttpHostIndependent() {
         val config = SshProfileConfig(
-            host = "aedrjournal.org",
+            host = "edge.example.com",
             port = 443,
             tlsEnabled = true,
-            tlsServerName = "aedrjournal.org",
-            wsHostHeader = "scdn.onessh.net",
+            tlsServerName = "sni.example.com",
+            wsHostHeader = "cdn.example.com",
             separateSniHost = true,
             connectionMode = ConnectionMode.EDGE_SSH.wireType,
-            connectionMethod = SshConnectionMethod.TLS_PROXY.wireType,
+            connectionMethod = SshConnectionMethod.WEBSOCKET_TLS.wireType,
             sshUsername = "test",
             sshPassword = "pw"
         )
@@ -125,8 +136,8 @@ class ProtectedSocketFactoryTest {
         val tlsSni =
             ProtectedSocketFactory.resolveSniHost(config, config.host, httpHost)
 
-        assertEquals("scdn.onessh.net", httpHost)
-        assertEquals("aedrjournal.org", tlsSni)
+        assertEquals("cdn.example.com", httpHost)
+        assertEquals("sni.example.com", tlsSni)
     }
 
     @Test
@@ -139,14 +150,26 @@ class ProtectedSocketFactoryTest {
                     java.io.InputStreamReader(accepted.getInputStream(), Charsets.US_ASCII)
                 )
                 var firstLine: String? = null
+                var wsKey = ""
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (firstLine == null) firstLine = line
+                    if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
+                        wsKey = line.substringAfter(":").trim()
+                    }
                     if (line.isEmpty()) break
                 }
-                receivedRequest.set(firstLine == "CONNECT 127.0.0.1:${server.localPort} HTTP/1.1")
+                receivedRequest.set(firstLine == "GET / HTTP/1.1")
+                val accept = computeWsAccept(wsKey)
                 accepted.getOutputStream().apply {
-                    write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    write(
+                        (
+                            "HTTP/1.1 101 Switching Protocols\r\n" +
+                                "Upgrade: websocket\r\n" +
+                                "Connection: Upgrade\r\n" +
+                                "Sec-WebSocket-Accept: $accept\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                    )
                     flush()
                 }
             }
@@ -179,4 +202,9 @@ class ProtectedSocketFactoryTest {
         }
     }
 
+    private fun computeWsAccept(key: String): String =
+        java.util.Base64.getEncoder().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-1")
+                .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII))
+        )
 }

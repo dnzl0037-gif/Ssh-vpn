@@ -240,7 +240,8 @@ class ProtectedSocketFactory(
 
     private fun resolveEffectiveMethod(): SshConnectionMethod {
         val explicit = config.resolvedMethod
-        if (config.resolvedMode == ConnectionMode.EDGE_SSH && !explicit.usesWebSocket) {
+        val isEdgeLike = config.resolvedMode == ConnectionMode.EDGE_SSH || config.resolvedMode == ConnectionMode.ECLIPSE
+        if (isEdgeLike && !explicit.usesWebSocket) {
             return if (config.effectiveTlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
         }
         return explicit
@@ -316,14 +317,43 @@ class ProtectedSocketFactory(
             return hostPart.takeIf { it.isNotEmpty() } to pathPart
         }
 
+        internal fun withEffectiveModeConfig(config: SshProfileConfig): SshProfileConfig {
+            if (config.resolvedMode != ConnectionMode.ECLIPSE) return config
+            val e = config.eclipseConfig ?: return config
+            val method = if (e.useTls) {
+                SshConnectionMethod.WEBSOCKET_TLS
+            } else {
+                SshConnectionMethod.WEBSOCKET
+            }
+            val cleanHost = e.address.trim()
+            val cleanSni = e.sni.trim().takeIf { it.isNotEmpty() }
+            val cleanHostHeader = e.hostHeader.trim().takeIf { it.isNotEmpty() }
+            val cleanPath = e.wsPath.trim().takeIf { it.isNotEmpty() }
+            val cleanPin = e.certPinSha256.trim().takeIf { it.isNotEmpty() }
+            return config.copy(
+                host = cleanHost.ifEmpty { config.host },
+                port = if (e.port in 1..65535) e.port else config.port,
+                tlsEnabled = e.useTls,
+                tlsServerName = cleanSni,
+                wsHostHeader = cleanHostHeader,
+                wsPath = cleanPath,
+                tlsVersion = e.tlsVersion,
+                alpn = e.alpn,
+                certPinSha256 = cleanPin,
+                connectionMethod = method.wireType,
+                separateSniHost = cleanHostHeader != null && cleanSni != null
+            )
+        }
+
         internal fun resolveWsHostAndPath(config: SshProfileConfig, connectHost: String): Pair<String, String?> {
+            val isEdgeLike = config.resolvedMode == ConnectionMode.EDGE_SSH || config.resolvedMode == ConnectionMode.ECLIPSE
             val (explicitHost, embeddedPath) = normalizeHostEntry(config.wsHostHeader)
             if (explicitHost != null) {
                 return explicitHost to embeddedPath
             }
             val (normalizedSni, _) = normalizeHostEntry(config.tlsServerName)
             return if (normalizedSni != null &&
-                config.resolvedMode == ConnectionMode.EDGE_SSH &&
+                isEdgeLike &&
                 (!config.separateSniHost || ProfileValidator.isValidIpv4(connectHost))
             ) {
                 normalizedSni to null
@@ -333,10 +363,11 @@ class ProtectedSocketFactory(
         }
 
         internal fun resolveSniHost(config: SshProfileConfig, connectHost: String, wsHost: String): String {
+            val isEdgeLike = config.resolvedMode == ConnectionMode.EDGE_SSH || config.resolvedMode == ConnectionMode.ECLIPSE
             val (explicitSni, _) = normalizeHostEntry(config.tlsServerName)
             if (explicitSni != null) return TRAILING_PORT_REGEX.replace(explicitSni, "")
             val cleanWsHost = TRAILING_PORT_REGEX.replace(wsHost, "")
-            if (config.resolvedMode == ConnectionMode.EDGE_SSH &&
+            if (isEdgeLike &&
                 !config.separateSniHost &&
                 ProfileValidator.isValidEndpointHost(cleanWsHost)
             ) {
@@ -346,13 +377,14 @@ class ProtectedSocketFactory(
         }
 
         internal fun resolveCandidateWsPaths(config: SshProfileConfig, embeddedPath: String?): List<String> {
+            val isEdgeLike = config.resolvedMode == ConnectionMode.EDGE_SSH || config.resolvedMode == ConnectionMode.ECLIPSE
             val configuredPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 if (it.startsWith("/")) it else "/$it"
             }
             if (configuredPath != null && configuredPath != "/") {
                 return listOf(configuredPath)
             }
-            if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
+            if (isEdgeLike) {
                 val ordered = ArrayList<String>(EDGE_WS_FALLBACK_PATHS.size + 1)
                 if (embeddedPath != null) ordered += embeddedPath
                 ordered += EDGE_WS_FALLBACK_PATHS
