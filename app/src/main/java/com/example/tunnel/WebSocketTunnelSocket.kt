@@ -299,6 +299,8 @@ class WebSocketTunnelSocket(
                 append("GET ").append(safePath).append(" HTTP/1.1\r\n")
                 append("Host: ").append(hostHeader).append("\r\n")
                 append("User-Agent: Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36\r\n")
+                append("Cache-Control: no-cache\r\n")
+                append("Pragma: no-cache\r\n")
                 append("Upgrade: websocket\r\n")
                 append("Connection: Upgrade\r\n")
                 append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")

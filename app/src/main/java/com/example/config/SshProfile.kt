@@ -176,7 +176,8 @@ data class StoredProfile(
             }
             ConnectionMode.ECLIPSE -> {
                 val e = config.eclipseConfig
-                "${e?.address.orEmpty().ifBlank { "unconfigured" }}:${e?.port ?: 443} • Config ready"
+                val transport = if (e?.useTls != false) "WS/TLS" else "WS"
+                "${e?.address.orEmpty().ifBlank { "unconfigured" }}:${e?.port ?: 443} • $transport"
             }
             ConnectionMode.OPENVPN, ConnectionMode.WIREGUARD, ConnectionMode.AMNEZIA_WG -> {
                 val lines = config.rawConfigText?.lines()?.count { it.isNotBlank() } ?: 0

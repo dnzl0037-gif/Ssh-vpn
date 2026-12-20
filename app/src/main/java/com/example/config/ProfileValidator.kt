@@ -218,15 +218,28 @@ object ProfileValidator {
             val cleanWsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 if (it.startsWith("/")) it else "/$it"
             }
+            val cleanEclipse = config.eclipseConfig?.let { e ->
+                e.copy(
+                    address = sanitizeEndpointHost(e.address),
+                    sni = sanitizeSniHost(e.sni).orEmpty(),
+                    hostHeader = e.hostHeader.trim(),
+                    wsPath = e.wsPath.trim().takeIf { it.isNotEmpty() }?.let {
+                        if (it.startsWith("/")) it else "/$it"
+                    } ?: "/",
+                    certPinSha256 = e.certPinSha256.trim(),
+                    passphrase = e.passphrase.trim()
+                )
+            }
             ValidationResult.Valid(
                 config.copy(
                     schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
                     connectionMode = mode.wireType,
                     connectionMethod = normalizedMethod.wireType,
-                    host = cleanHost,
+                    host = if (mode == ConnectionMode.ECLIPSE && cleanEclipse != null) cleanEclipse.address else cleanHost,
+                    port = if (mode == ConnectionMode.ECLIPSE && cleanEclipse != null && cleanEclipse.port in 1..65535) cleanEclipse.port else config.port,
                     sshUsername = config.sshUsername.trim(),
                     remarks = config.remarks.trim(),
-                    tlsEnabled = effectiveTls,
+                    tlsEnabled = if (mode == ConnectionMode.ECLIPSE && cleanEclipse != null) cleanEclipse.useTls else effectiveTls,
                     tlsServerName = cleanSni,
                     payloadHost = config.payloadHost?.takeIf { it.isNotEmpty() },
                     pinnedHostKeySha256 = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() },
@@ -234,6 +247,7 @@ object ProfileValidator {
                     wsPath = cleanWsPath,
                     wsHostHeader = config.wsHostHeader?.trim()?.takeIf { it.isNotEmpty() },
                     certPinSha256 = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() },
+                    eclipseConfig = cleanEclipse,
                     remoteDnsHost = dnsHost,
                     disallowedPackages = config.disallowedPackages.map { it.trim() }.distinct()
                 )
@@ -423,15 +437,22 @@ object ProfileValidator {
             issues += ValidationIssue("$.eclipseConfig", "ECLIPSE configuration is required.")
             return
         }
-        val addr = e.address.trim()
+        val addr = sanitizeEndpointHost(e.address)
         if (addr.isEmpty() || !isValidEndpointHost(addr)) {
             issues += ValidationIssue("$.eclipseConfig.address", "Valid server address is required.")
         }
         if (e.port !in 1..65535) {
             issues += ValidationIssue("$.eclipseConfig.port", "Port must be between 1 and 65535.")
         }
-        if (e.sni.isNotBlank() && !isValidEndpointHost(e.sni.trim())) {
+        val sni = sanitizeSniHost(e.sni)
+        if (sni != null && !isValidEndpointHost(sni)) {
             issues += ValidationIssue("$.eclipseConfig.sni", "SNI must be a valid hostname or IPv4 address.")
+        }
+        val wsPath = e.wsPath.trim().takeIf { it.isNotEmpty() }?.let {
+            if (it.startsWith("/")) it else "/$it"
+        }
+        if (wsPath != null && (hasControlChars(wsPath) || wsPath.contains(' '))) {
+            issues += ValidationIssue("$.eclipseConfig.wsPath", "Transport path must contain no spaces or control characters.")
         }
         if (e.certPinSha256.isNotBlank() && !isValidCertSha256Pin(e.certPinSha256.trim())) {
             issues += ValidationIssue("$.eclipseConfig.certPinSha256", "Certificate pin must be SHA-256 hex or SHA256:<base64>.")

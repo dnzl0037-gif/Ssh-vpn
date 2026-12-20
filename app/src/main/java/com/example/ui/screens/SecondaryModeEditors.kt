@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -284,6 +286,7 @@ fun SlowDnsEditorScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EclipseEditorScreen(
     initial: StoredProfile?,
@@ -298,6 +301,7 @@ fun EclipseEditorScreen(
     var remarks by remember { mutableStateOf(initial?.config?.remarks.orEmpty()) }
     var address by remember { mutableStateOf(startCfg.address) }
     var port by remember { mutableStateOf(startCfg.port.toString()) }
+    var passphrase by remember { mutableStateOf(startCfg.passphrase) }
     var hostHeader by remember { mutableStateOf(startCfg.hostHeader) }
     var useTls by remember { mutableStateOf(startCfg.useTls) }
     var sni by remember { mutableStateOf(startCfg.sni) }
@@ -354,6 +358,16 @@ fun EclipseEditorScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                label = { Text("Passphrase (optional)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("eclipse_passphrase_input")
+            )
+            OutlinedTextField(
                 value = hostHeader,
                 onValueChange = { hostHeader = it },
                 label = { Text("Host header (optional)") },
@@ -386,9 +400,9 @@ fun EclipseEditorScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("TLS version", style = MaterialTheme.typography.labelLarge)
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     TlsVersionOption.entries.forEach { opt ->
                         FilterChip(
@@ -399,9 +413,9 @@ fun EclipseEditorScreen(
                     }
                 }
                 Text("ALPN", style = MaterialTheme.typography.labelLarge)
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     AlpnOption.entries.forEach { opt ->
                         FilterChip(
@@ -479,6 +493,7 @@ fun EclipseEditorScreen(
                         eclipseConfig = EclipseConfig(
                             address = address.trim(),
                             port = port.toIntOrNull() ?: 0,
+                            passphrase = passphrase.trim(),
                             hostHeader = hostHeader.trim(),
                             useTls = useTls,
                             sni = sni.trim(),

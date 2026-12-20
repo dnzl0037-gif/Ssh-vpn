@@ -111,9 +111,9 @@ class ProtectedSocketFactory(
                 if (e.isNotFound) {
                     val tried = attemptedPaths.joinToString(", ")
                     val hint = if (!wsHost.equals(sniHost, ignoreCase = true)) {
-                        "Verify SNI=$sniHost routes $wsHost, or append a custom path (e.g. $wsHost/path) in Host."
+                        "Verify SNI=$sniHost routes $wsHost, set a custom path (e.g. $wsHost/path), or confirm the server uses WebSocket rather than a custom HTTP upload/download transport."
                     } else {
-                        "Verify Edge Host/SNI or append a custom path (e.g. $wsHost/path) in Host."
+                        "Verify Edge Host/SNI, set a custom path (e.g. $wsHost/path), or confirm the server uses WebSocket rather than a custom HTTP upload/download transport."
                     }
                     throw WebSocketRejectedException(
                         statusLine = e.statusLine,
@@ -176,7 +176,7 @@ class ProtectedSocketFactory(
                 rawSocket.connect(target, timeoutMs)
 
                 val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
-                    wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
+                    wrapWithTls(rawSocket, connectHost, connectPort, sniHost, method.usesWebSocket)
                 } else {
                     rawSocket
                 }
@@ -247,7 +247,13 @@ class ProtectedSocketFactory(
         return explicit
     }
 
-    private fun wrapWithTls(rawSocket: Socket, host: String, port: Int, sniHost: String): SSLSocket {
+    private fun wrapWithTls(
+        rawSocket: Socket,
+        host: String,
+        port: Int,
+        sniHost: String,
+        requiresHttp11ForWs: Boolean = false
+    ): SSLSocket {
         val certPin = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() }
         val tlsVersion = TlsVersionOption.fromWireType(config.tlsVersion)
         val alpn = AlpnOption.fromWireType(config.alpn)
@@ -263,6 +269,12 @@ class ProtectedSocketFactory(
             sslSocket.enabledProtocols = desired.toTypedArray()
         }
 
+        val effectiveAlpnProtocols = when {
+            requiresHttp11ForWs && (alpn == AlpnOption.DEFAULT || alpn == AlpnOption.H2_HTTP_1_1) ->
+                arrayOf("http/1.1")
+            else -> alpn.protocols
+        }
+
         val params = SSLParameters().apply {
             // Only skip hostname matching when explicitly pinned by SHA-256 certificate digest
             if (!(config.allowInsecureWithPin && certPin != null)) {
@@ -271,12 +283,22 @@ class ProtectedSocketFactory(
             if (!ProfileValidator.isValidIpv4(sniHost)) {
                 serverNames = listOf(SNIHostName(sniHost))
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && alpn.protocols.isNotEmpty()) {
-                applicationProtocols = alpn.protocols
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && effectiveAlpnProtocols.isNotEmpty()) {
+                applicationProtocols = effectiveAlpnProtocols
             }
         }
         sslSocket.sslParameters = params
         sslSocket.startHandshake()
+
+        if (requiresHttp11ForWs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val negotiated = runCatching { sslSocket.applicationProtocol }.getOrNull()
+            if (negotiated == "h2") {
+                runCatching { sslSocket.close() }
+                throw IOException(
+                    "Server negotiated HTTP/2 (ALPN=h2), which cannot carry an HTTP/1.1 WebSocket upgrade. Switch ALPN to http/1.1 or Default."
+                )
+            }
+        }
 
         // Defense-in-depth: verify SHA-256 leaf pin even when platform trust also passed
         if (certPin != null) {
