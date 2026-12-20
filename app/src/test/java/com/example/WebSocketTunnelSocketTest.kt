@@ -267,6 +267,62 @@ class WebSocketTunnelSocketTest {
         assertEquals("104.21.1.2", ProtectedSocketFactory.resolveSniHost(bypassOn, "104.21.1.2", host2))
     }
 
+    @Test
+    fun edgeSshStopsRetryingWhenWafBlocksWebSocketUpgrade() {
+        val executor = Executors.newSingleThreadExecutor()
+        val server = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val hitCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val serverFuture = executor.submit {
+            server.accept().use { client ->
+                hitCount.incrementAndGet()
+                readHeaders(client.getInputStream())
+                val body = "<html><head><title>WebSite Firewall - Not Configured</title></head></html>"
+                val resp = "HTTP/1.1 404 Not Found\r\n" +
+                    "Server: ExampleEdge/1.0\r\n" +
+                    "Content-Length: ${body.length}\r\n\r\n" +
+                    body
+                client.getOutputStream().write(resp.toByteArray(StandardCharsets.US_ASCII))
+                client.getOutputStream().flush()
+            }
+        }
+
+        try {
+            val config = SshProfileConfig(
+                type = ProtocolType.SSH_TCP.wireType,
+                connectionMode = ConnectionMode.EDGE_SSH.wireType,
+                connectionMethod = SshConnectionMethod.WEBSOCKET.wireType,
+                host = "127.0.0.1",
+                port = port,
+                sshUsername = "user",
+                sshPassword = "pw",
+                tlsEnabled = false,
+                wsPath = "/",
+                wsHostHeader = "edge.example.com"
+            )
+            val factory = ProtectedSocketFactory(
+                config = config,
+                protectSocket = { true },
+                isLocked = false
+            )
+            try {
+                factory.createSocket("127.0.0.1", port)
+                fail("Expected WebSocketRejectedException")
+            } catch (e: WebSocketRejectedException) {
+                assertTrue(e.isWafUpgradeBlock)
+                assertEquals("ExampleEdge/1.0", e.serverHeader)
+                assertTrue(e.message!!.contains("ExampleEdge/1.0"))
+                assertTrue(e.message!!.contains("blocks WebSocket upgrades"))
+            }
+            serverFuture.get()
+            assertEquals("Must fail fast on WAF block instead of trying 8 paths", 1, hitCount.get())
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     private fun computeAccept(key: String): String =
         Base64.getEncoder().encodeToString(
             MessageDigest.getInstance("SHA-1")

@@ -77,6 +77,7 @@ fun EdgeSshEditorScreen(
     var bypass by remember { mutableStateOf(initCfg?.separateSniHost ?: false) }
     var sni by remember { mutableStateOf(initCfg?.tlsServerName.orEmpty()) }
     var hostHeader by remember { mutableStateOf(initCfg?.wsHostHeader.orEmpty()) }
+    var wsPath by remember { mutableStateOf(initCfg?.wsPath.orEmpty()) }
     var tlsEnabled by remember { mutableStateOf(initCfg?.tlsEnabled ?: true) }
     var fakeSni by remember { mutableStateOf(initCfg?.edgeFakeSni.orEmpty()) }
     var fakeTtl by remember { mutableStateOf((initCfg?.edgeFakeTtl ?: 8).toString()) }
@@ -86,7 +87,7 @@ fun EdgeSshEditorScreen(
 
     fun buildConfig(): SshProfileConfig {
         val method = if (tlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
-        val raw = SshProfileConfig(
+        val raw = (initCfg ?: SshProfileConfig()).copy(
             schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
             type = if (tlsEnabled) ProtocolType.SSH_TLS.wireType else ProtocolType.SSH_TCP.wireType,
             connectionMode = ConnectionMode.EDGE_SSH.wireType,
@@ -98,6 +99,7 @@ fun EdgeSshEditorScreen(
             tlsEnabled = tlsEnabled,
             tlsServerName = sni.takeIf { tlsEnabled && it.isNotBlank() },
             wsHostHeader = hostHeader.takeIf { it.isNotBlank() },
+            wsPath = wsPath.trim().takeIf { it.isNotEmpty() },
             connectionMethod = method.wireType,
             separateSniHost = bypass,
             remoteDnsHost = initCfg?.remoteDnsHost ?: "1.1.1.1",
@@ -279,7 +281,8 @@ fun EdgeSshEditorScreen(
                 OutlinedTextField(
                     value = if (lockPayloadSni) "•••• (Locked)" else sni,
                     onValueChange = { if (!lockPayloadSni) sni = it },
-                    enabled = !lockPayloadSni,
+                    enabled = !lockPayloadSni && tlsEnabled,
+                    placeholder = { Text(if (tlsEnabled) "Optional TLS SNI host" else "Disabled when TLS is off") },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -296,6 +299,7 @@ fun EdgeSshEditorScreen(
                     value = if (lockPayloadSni) "•••• (Locked)" else hostHeader,
                     onValueChange = { if (!lockPayloadSni) hostHeader = it },
                     enabled = !lockPayloadSni,
+                    placeholder = { Text("HTTP Host header (optional)") },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -339,6 +343,23 @@ fun EdgeSshEditorScreen(
                         modifier = Modifier.testTag("edge_tls_switch")
                     )
                 }
+
+                Text(
+                    text = "WebSocket path (optional)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = if (lockPayloadSni) "•••• (Locked)" else wsPath,
+                    onValueChange = { if (!lockPayloadSni) wsPath = it },
+                    enabled = !lockPayloadSni,
+                    placeholder = { Text("auto (/, /ws, /ssh, ...)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edge_ws_path_input")
+                )
 
                 Text(
                     text = "Fake SNI (TCP mode only)",
@@ -425,6 +446,7 @@ fun EdgeSshEditorScreen(
                         bypass = false
                         sni = ""
                         hostHeader = ""
+                        wsPath = ""
                         tlsEnabled = true
                         fakeSni = ""
                         fakeTtl = "8"

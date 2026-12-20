@@ -358,19 +358,35 @@ class WebSocketTunnelSocket(
             val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
             val statusLine = lines.firstOrNull() ?: throw IOException("Empty WebSocket upgrade response.")
             if (!statusLine.contains(" 101")) {
+                val serverHeader = lines.drop(1)
+                    .firstOrNull { it.startsWith("server:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.trim()
+                val contentLength = lines.drop(1)
+                    .firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.trim()
+                    ?.toIntOrNull()
+                val bodySnippet = readRejectionSnippet(bufferedIn, contentLength, maxBytes = 512)
+                val wafBlockedUpgrade = isWafWebSocketBlock(statusLine, serverHeader, bodySnippet)
+                val serverLabel = serverHeader?.takeIf { it.isNotEmpty() }?.let { " [$it]" }.orEmpty()
                 val message = when {
                     statusLine.startsWith("SSH-") ->
                         "Server answered with raw SSH banner ($statusLine) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
+                    wafBlockedUpgrade ->
+                        "Edge firewall$serverLabel rejected WebSocket Upgrade ($statusLine) for Host=$hostHeader before reaching the backend. This server/CDN blocks WebSocket upgrades and requires a WebSocket-enabled endpoint or a matching non-WebSocket HTTP tunnel server."
                     statusLine.contains(" 403") ->
-                        "WebSocket upgrade rejected ($statusLine) for Host=$hostHeader, path=$safePath. CDN/WAF blocked the request — check Host/SNI pairing, retry if rate-limited, or verify the server uses WebSocket rather than XHTTP/SplitHTTP."
+                        "WebSocket upgrade rejected ($statusLine)$serverLabel for Host=$hostHeader, path=$safePath. CDN/WAF blocked the request — check Host/SNI pairing, retry if rate-limited, or verify the server uses WebSocket rather than XHTTP/SplitHTTP."
                     else ->
-                        "WebSocket upgrade rejected: $statusLine (Host=$hostHeader, path=$safePath)"
+                        "WebSocket upgrade rejected: $statusLine$serverLabel (Host=$hostHeader, path=$safePath)"
                 }
                 throw WebSocketRejectedException(
                     statusLine = statusLine,
                     path = safePath,
                     hostHeader = hostHeader,
-                    message = message
+                    message = message,
+                    serverHeader = serverHeader,
+                    isWafUpgradeBlock = wafBlockedUpgrade
                 )
             }
 
@@ -385,6 +401,38 @@ class WebSocketTunnelSocket(
 
             return WebSocketTunnelSocket(socket, bufferedIn)
         }
+
+        private fun readRejectionSnippet(input: BufferedInputStream, contentLength: Int?, maxBytes: Int): String {
+            val target = when {
+                contentLength != null && contentLength <= 0 -> return ""
+                contentLength != null -> minOf(contentLength, maxBytes)
+                else -> maxBytes
+            }
+            val buf = ByteArray(target)
+            var total = 0
+            runCatching {
+                while (total < target) {
+                    val avail = input.available()
+                    if (total > 0 && avail == 0) break
+                    val n = input.read(buf, total, target - total)
+                    if (n <= 0) break
+                    total += n
+                }
+            }
+            return if (total > 0) String(buf, 0, total, StandardCharsets.US_ASCII) else ""
+        }
+
+        private fun isWafWebSocketBlock(statusLine: String, serverHeader: String?, bodySnippet: String): Boolean {
+            if (!statusLine.contains(" 404") && !statusLine.contains(" 403") && !statusLine.contains(" 400")) {
+                return false
+            }
+            val lowerBody = bodySnippet.lowercase()
+            if (lowerBody.contains("firewall - not configured") || lowerBody.contains("websocket is not supported")) {
+                return true
+            }
+            val lowerServer = serverHeader?.lowercase().orEmpty()
+            return lowerServer.contains("cloudproxy") && lowerBody.contains("not configured")
+        }
     }
 }
 
@@ -392,7 +440,9 @@ class WebSocketRejectedException(
     val statusLine: String,
     val path: String,
     val hostHeader: String,
-    message: String
+    message: String,
+    val serverHeader: String? = null,
+    val isWafUpgradeBlock: Boolean = false
 ) : IOException(message) {
     val isNotFound: Boolean
         get() = statusLine.contains(" 404") || statusLine.startsWith("404")

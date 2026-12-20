@@ -97,6 +97,9 @@ class ProtectedSocketFactory(
                 return wsSocket
             } catch (e: WebSocketRejectedException) {
                 runCatching { transportSocket.close() }
+                if (e.isWafUpgradeBlock) {
+                    throw e
+                }
                 if (e.isNotFound && candidatePath != candidatePaths.last()) {
                     lastNotFound = e
                     AppLogger.logProfileEvent(
@@ -110,6 +113,7 @@ class ProtectedSocketFactory(
                 }
                 if (e.isNotFound) {
                     val tried = attemptedPaths.joinToString(", ")
+                    val serverLabel = e.serverHeader?.takeIf { it.isNotEmpty() }?.let { " [$it]" }.orEmpty()
                     val hint = if (!wsHost.equals(sniHost, ignoreCase = true)) {
                         "Verify SNI=$sniHost routes $wsHost, set a custom path (e.g. $wsHost/path), or confirm the server uses WebSocket rather than a custom HTTP upload/download transport."
                     } else {
@@ -119,7 +123,9 @@ class ProtectedSocketFactory(
                         statusLine = e.statusLine,
                         path = candidatePath,
                         hostHeader = wsHost,
-                        message = "WebSocket upgrade rejected (${e.statusLine}) for Host=$wsHost, SNI=$sniHost (tried $tried). $hint"
+                        message = "WebSocket upgrade rejected (${e.statusLine})$serverLabel for Host=$wsHost, SNI=$sniHost (tried $tried). $hint",
+                        serverHeader = e.serverHeader,
+                        isWafUpgradeBlock = e.isWafUpgradeBlock
                     )
                 }
                 throw e
