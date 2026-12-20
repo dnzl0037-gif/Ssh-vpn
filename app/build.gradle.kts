@@ -91,6 +91,16 @@ android {
   }
 }
 
+// Guard against stale deleted Firebase/Google-login files left behind by non-deleting Git syncs.
+val legacyRemovedSourcePatterns = listOf(
+  "**/CloudConfigRepository.kt",
+  "**/GoogleAuthHelper.kt",
+  "**/FirestoreErrorHandler.kt"
+)
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  exclude(legacyRemovedSourcePatterns)
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
