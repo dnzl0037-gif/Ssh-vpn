@@ -241,7 +241,9 @@ object ShareLinkParser {
     }
 
     private fun decodeComponent(value: String): String {
-        return runCatching { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }.getOrDefault(value)
+        return runCatching {
+            URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        }.getOrDefault(value)
     }
 
     private fun decodeFlexibleBase64(input: String): ByteArray? {

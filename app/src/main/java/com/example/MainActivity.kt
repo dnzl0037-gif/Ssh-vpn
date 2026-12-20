@@ -73,9 +73,6 @@ import com.example.ui.screens.SlowDnsEditorScreen
 import com.example.ui.screens.SshEditorScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.V2RayEditorScreen
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.credentials.CredentialManager
-import com.example.cloud.signOutFromCloud
 import com.example.ui.theme.SshVpnTheme
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
@@ -152,15 +149,11 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
     val pendingImportText by viewModel.pendingImportText.collectAsStateWithLifecycle()
     val pendingImportFileName by viewModel.pendingImportFileName.collectAsStateWithLifecycle()
     val pendingExportFileBytes by viewModel.pendingExportFileBytes.collectAsStateWithLifecycle()
-    val cloudSignedInUid by viewModel.cloudSignedInUid.collectAsStateWithLifecycle()
     val cloudBusy by viewModel.cloudBusy.collectAsStateWithLifecycle()
     val cloudExportResult by viewModel.cloudExportResult.collectAsStateWithLifecycle()
     val cloudPassphraseNeeded by viewModel.cloudPassphraseNeeded.collectAsStateWithLifecycle()
     val cloudExports by viewModel.cloudExports.collectAsStateWithLifecycle()
     val hardwareId by viewModel.hardwareId.collectAsStateWithLifecycle()
-
-    val coroutineScope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var activeModal by remember { mutableStateOf<ModalRoute?>(null) }
@@ -427,19 +420,15 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                             profiles = profiles,
                             selectedProfileId = selectedProfile?.id,
                             pendingImportFileName = pendingImportFileName,
-                            cloudSignedIn = !cloudSignedInUid.isNullOrBlank(),
+                            vpsBaseUrl = settings.cloudVpsBaseUrl,
                             cloudBusy = cloudBusy,
                             cloudExportResult = cloudExportResult,
                             cloudPassphrasePromptLabel = cloudPassphraseNeeded,
                             cloudExports = cloudExports,
                             hardwareId = hardwareId,
                             onCopyHardwareId = copyHardwareId,
-                            onAuthSuccess = { viewModel.refreshCloudAuthState() },
-                            onAuthError = { msg -> viewModel.showErrorMessage(msg) },
-                            onSignOutCloud = {
-                                signOutFromCloud(credentialManager, coroutineScope) {
-                                    viewModel.refreshCloudAuthState()
-                                }
+                            onSaveVpsConfig = { url, token ->
+                                viewModel.saveCloudVpsConfig(url, token, updateToken = true)
                             },
                             onSelect = { viewModel.selectProfile(it) },
                             onConnectProfile = { id ->
@@ -514,6 +503,10 @@ private fun SshVpnRootScaffold(viewModel: MainViewModel) {
                             onSelectTheme = { viewModel.setThemeMode(it) },
                             onCopyHardwareId = copyHardwareId,
                             onSaveHealthCheckUrl = { viewModel.setHealthCheckUrl(it) },
+                            onSaveCloudVps = { url, token, updateToken ->
+                                viewModel.saveCloudVpsConfig(url, token, updateToken)
+                            },
+                            onClearCloudVps = { viewModel.clearCloudVpsConfig() },
                             onRunHealthCheck = { viewModel.runSettingsHealthCheck() },
                             onToggleAutoReconnect = { viewModel.setAutoReconnect(it) },
                             onSetBackoffCap = { viewModel.setMaxBackoffSeconds(it) },

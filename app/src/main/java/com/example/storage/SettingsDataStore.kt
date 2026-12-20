@@ -26,7 +26,9 @@ data class AppSettings(
     val reconnectMaxBackoffSeconds: Int = 60,
     val statsRetentionDays: Int = 30,
     val holdWakeLockWhileConnected: Boolean = true,
-    val strictHostKeyVerification: Boolean = true
+    val strictHostKeyVerification: Boolean = true,
+    val cloudVpsBaseUrl: String = "",
+    val hasCloudVpsToken: Boolean = false
 )
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "ssh_vpn_settings")
@@ -42,6 +44,9 @@ class SettingsDataStore(private val context: Context) {
         val HOLD_WAKE_LOCK = booleanPreferencesKey("hold_wake_lock")
         val STRICT_HOST_KEY = booleanPreferencesKey("strict_host_key")
         val ENCRYPTED_INSTALL_ID = stringPreferencesKey("encrypted_install_id")
+        val CLOUD_VPS_BASE_URL = stringPreferencesKey("cloud_vps_base_url")
+        val ENCRYPTED_CLOUD_VPS_TOKEN = stringPreferencesKey("encrypted_cloud_vps_token")
+        val ENCRYPTED_CLOUD_EXPORTS = stringPreferencesKey("encrypted_cloud_exports")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -56,7 +61,9 @@ class SettingsDataStore(private val context: Context) {
             reconnectMaxBackoffSeconds = (prefs[Keys.RECONNECT_MAX_BACKOFF_SECONDS] ?: 60).coerceIn(10, 300),
             statsRetentionDays = (prefs[Keys.STATS_RETENTION_DAYS] ?: 30).coerceIn(7, 365),
             holdWakeLockWhileConnected = prefs[Keys.HOLD_WAKE_LOCK] ?: true,
-            strictHostKeyVerification = prefs[Keys.STRICT_HOST_KEY] ?: true
+            strictHostKeyVerification = prefs[Keys.STRICT_HOST_KEY] ?: true,
+            cloudVpsBaseUrl = prefs[Keys.CLOUD_VPS_BASE_URL].orEmpty(),
+            hasCloudVpsToken = !prefs[Keys.ENCRYPTED_CLOUD_VPS_TOKEN].isNullOrBlank()
         )
     }
 
@@ -99,6 +106,57 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setStrictHostKeyVerification(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.STRICT_HOST_KEY] = enabled }
+    }
+
+    suspend fun setCloudVpsConfig(
+        rawBaseUrl: String,
+        optionalApiToken: String?,
+        crypto: KeystoreCrypto,
+        updateToken: Boolean = true
+    ) {
+        val trimmed = rawBaseUrl.trim().trimEnd('/')
+        if (trimmed.isNotEmpty()) {
+            require(trimmed.startsWith("https://", ignoreCase = true)) {
+                "VPS Cloud Config URL must use HTTPS (e.g. https://your-vps.example.com/api/cloud-configs)."
+            }
+        }
+        context.settingsDataStore.edit { prefs ->
+            if (trimmed.isEmpty()) {
+                prefs.remove(Keys.CLOUD_VPS_BASE_URL)
+            } else {
+                prefs[Keys.CLOUD_VPS_BASE_URL] = trimmed
+            }
+            if (updateToken) {
+                val tok = optionalApiToken?.trim().orEmpty()
+                if (tok.isEmpty()) {
+                    prefs.remove(Keys.ENCRYPTED_CLOUD_VPS_TOKEN)
+                } else {
+                    prefs[Keys.ENCRYPTED_CLOUD_VPS_TOKEN] = crypto.encrypt(tok.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    suspend fun clearCloudVpsConfig() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.CLOUD_VPS_BASE_URL)
+            prefs.remove(Keys.ENCRYPTED_CLOUD_VPS_TOKEN)
+        }
+    }
+
+    suspend fun readEncryptedCloudVpsToken(crypto: KeystoreCrypto): String? {
+        val enc = context.settingsDataStore.data.first()[Keys.ENCRYPTED_CLOUD_VPS_TOKEN] ?: return null
+        return runCatching { String(crypto.decrypt(enc), Charsets.UTF_8) }.getOrNull()
+    }
+
+    suspend fun writeEncryptedCloudExports(crypto: KeystoreCrypto, json: String) {
+        val enc = crypto.encrypt(json.toByteArray(Charsets.UTF_8))
+        context.settingsDataStore.edit { it[Keys.ENCRYPTED_CLOUD_EXPORTS] = enc }
+    }
+
+    suspend fun readEncryptedCloudExports(crypto: KeystoreCrypto): String? {
+        val enc = context.settingsDataStore.data.first()[Keys.ENCRYPTED_CLOUD_EXPORTS] ?: return null
+        return runCatching { String(crypto.decrypt(enc), Charsets.UTF_8) }.getOrNull()
     }
 
     suspend fun getOrCreateEncryptedInstallId(crypto: KeystoreCrypto): String {

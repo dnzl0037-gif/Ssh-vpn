@@ -13,8 +13,11 @@ import com.jcraft.jsch.SocketFactory
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -47,27 +50,19 @@ class ProtectedSocketFactory(
     private val config: SshProfileConfig,
     private val protectSocket: (Socket) -> Boolean,
     private val isLocked: Boolean,
-    /** Binds, protects, resolves on, and connects through the physical network. */
-    private val connectOnUnderlyingNetwork: ((Socket, String, Int, Int) -> Unit)? = null
+    private val resolveAddresses: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
 ) : SocketFactory {
 
     override fun createSocket(host: String, port: Int): Socket {
         val timeoutMs = config.connectTimeoutSeconds * 1000
         val method = resolveEffectiveMethod()
-        // Proxy host and port are one endpoint. A stale proxyPort must never
-        // override the Edge server port when proxyHost is empty.
-        val configuredProxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }
-        val useConfiguredProxy = method.usesProxy && configuredProxyHost != null
-        val edgeMode = config.resolvedMode == ConnectionMode.EDGE_SSH
-        // The Edge TCP endpoint is independent of TLS SNI and the HTTP Host header.
-        // Always connect to the configured Edge server; apply SNI only in the TLS handshake.
-        val edgeEndpointHost = config.host.trim().ifEmpty { host.trim() }
-        val edgeEndpointPort = config.port.takeIf { it in 1..65535 } ?: port
-        val connectHost = if (useConfiguredProxy) configuredProxyHost!! else if (edgeMode) edgeEndpointHost else host.trim()
-        val connectPort = if (useConfiguredProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
+        val connectHost = if (method.usesProxy && !config.proxyHost.isNullOrBlank()) {
+            config.proxyHost.trim()
+        } else {
+            host.trim()
+        }
+        val connectPort = if (method.usesProxy && config.proxyPort != null && config.proxyPort in 1..65535) {
             config.proxyPort
-        } else if (edgeMode) {
-            edgeEndpointPort
         } else {
             port
         }
@@ -115,11 +110,16 @@ class ProtectedSocketFactory(
                 }
                 if (e.isNotFound) {
                     val tried = attemptedPaths.joinToString(", ")
+                    val hint = if (!wsHost.equals(sniHost, ignoreCase = true)) {
+                        "Verify SNI=$sniHost routes $wsHost, or append a custom path (e.g. $wsHost/path) in Host."
+                    } else {
+                        "Verify Edge Host/SNI or append a custom path (e.g. $wsHost/path) in Host."
+                    }
                     throw WebSocketRejectedException(
                         statusLine = e.statusLine,
                         path = candidatePath,
                         hostHeader = wsHost,
-                        message = "WebSocket upgrade rejected (${e.statusLine}) for Host=$wsHost, SNI=$sniHost (tried $tried). Verify Edge Host/SNI or server WebSocket path."
+                        message = "WebSocket upgrade rejected (${e.statusLine}) for Host=$wsHost, SNI=$sniHost (tried $tried). $hint"
                     )
                 }
                 throw e
@@ -131,11 +131,16 @@ class ProtectedSocketFactory(
         }
 
         val fallback = lastNotFound
+        val hint = if (!wsHost.equals(sniHost, ignoreCase = true)) {
+            "Verify SNI=$sniHost routes $wsHost, or append a custom path (e.g. $wsHost/path) in Host."
+        } else {
+            "Verify Edge Host/SNI or append a custom path (e.g. $wsHost/path) in Host."
+        }
         throw WebSocketRejectedException(
             statusLine = fallback?.statusLine ?: "HTTP/1.1 404 Not Found",
             path = attemptedPaths.lastOrNull() ?: "/",
             hostHeader = wsHost,
-            message = "WebSocket upgrade rejected (HTTP/1.1 404 Not Found) for Host=$wsHost, SNI=$sniHost (tried ${attemptedPaths.joinToString(", ")}). Verify Edge Host/SNI or server WebSocket path."
+            message = "WebSocket upgrade rejected (HTTP/1.1 404 Not Found) for Host=$wsHost, SNI=$sniHost (tried ${attemptedPaths.joinToString(", ")}). $hint"
         )
     }
 
@@ -148,61 +153,97 @@ class ProtectedSocketFactory(
         sniHost: String,
         timeoutMs: Int
     ): Socket {
-        val rawSocket = Socket()
-        try {
-            // Allocate the underlying OS socket FD before calling VpnService.protect().
-            // Unbound java.net.Socket() instances have no native FD on Android, causing protect() to return false.
-            runCatching { rawSocket.bind(null) }.onFailure { rawSocket.bind(InetSocketAddress(0)) }
-            rawSocket.tcpNoDelay = true
-            rawSocket.keepAlive = true
-            runCatching { rawSocket.receiveBufferSize = 512 * 1024 }
-            runCatching { rawSocket.sendBufferSize = 512 * 1024 }
-            // Favor low latency and high bandwidth over connection setup time
-            runCatching { rawSocket.setPerformancePreferences(0, 2, 1) }
-            rawSocket.soTimeout = timeoutMs
+        val targets = resolveOrderedTargets(connectHost, connectPort)
+        var lastConnectError: Exception? = null
 
-            if (connectOnUnderlyingNetwork != null) {
-                connectOnUnderlyingNetwork.invoke(rawSocket, connectHost, connectPort, timeoutMs)
-            } else {
+        for ((index, target) in targets.withIndex()) {
+            val rawSocket = Socket()
+            try {
+                // Allocate the underlying OS socket FD before calling VpnService.protect().
+                // Unbound java.net.Socket() instances have no native FD on Android, causing protect() to return false.
+                runCatching { rawSocket.bind(null) }.onFailure { rawSocket.bind(InetSocketAddress(0)) }
+                rawSocket.tcpNoDelay = true
+                rawSocket.keepAlive = true
+                runCatching { rawSocket.receiveBufferSize = 512 * 1024 }
+                runCatching { rawSocket.sendBufferSize = 512 * 1024 }
+                // Favor low latency and high bandwidth over connection setup time
+                runCatching { rawSocket.setPerformancePreferences(0, 2, 1) }
+                rawSocket.soTimeout = timeoutMs
+
                 if (!protectSocket(rawSocket)) {
                     throw IOException("OS refused to protect upstream transport socket (loop prevention aborted).")
                 }
-                rawSocket.connect(InetSocketAddress(connectHost, connectPort), timeoutMs)
-            }
+                rawSocket.connect(target, timeoutMs)
 
-            val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
-                wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
-            } else {
-                rawSocket
-            }
+                val transportSocket: Socket = if (config.effectiveTlsEnabled || method.usesTls) {
+                    wrapWithTls(rawSocket, connectHost, connectPort, sniHost)
+                } else {
+                    rawSocket
+                }
 
-            if (method.usesProxy) {
-                performHttpProxyHandshake(transportSocket, originalHost, originalPort)
-            } else if (config.customPayloadEnabled && !config.payloadHost.isNullOrEmpty()) {
-                sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
-            } else if (!config.payloadHost.isNullOrEmpty() && !method.usesWebSocket) {
-                sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
-            }
+                if (method.usesProxy) {
+                    performHttpProxyHandshake(transportSocket, originalHost, originalPort)
+                } else if (config.customPayloadEnabled && !config.payloadHost.isNullOrEmpty()) {
+                    sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
+                } else if (!config.payloadHost.isNullOrEmpty() && !method.usesWebSocket) {
+                    sendBoundedPrelude(transportSocket, config.payloadHost, originalHost, originalPort)
+                }
 
-            return transportSocket
-        } catch (e: Exception) {
-            runCatching { rawSocket.close() }
-            if (e is IOException) throw e
-            throw IOException("Failed to establish protected upstream socket: ${e.message}", e)
+                return transportSocket
+            } catch (e: Exception) {
+                runCatching { rawSocket.close() }
+                lastConnectError = e
+                val canRetryNextIp = index < targets.lastIndex &&
+                    e is IOException &&
+                    e !is WebSocketRejectedException &&
+                    e !is javax.net.ssl.SSLException
+                if (canRetryNextIp) {
+                    AppLogger.logProfileEvent(
+                        LogSeverity.WARN,
+                        "NET",
+                        isLocked,
+                        "$connectHost:$connectPort",
+                        "Connect failed on address ${index + 1}/${targets.size}; trying next resolved IP."
+                    )
+                    continue
+                }
+                if (e is IOException) throw e
+                throw IOException("Failed to establish protected upstream socket: ${e.message}", e)
+            }
         }
+
+        val err = lastConnectError
+        if (err is IOException) throw err
+        throw IOException("Failed to establish protected upstream socket: ${err?.message ?: "unknown error"}", err)
+    }
+
+    private fun resolveOrderedTargets(connectHost: String, connectPort: Int): List<InetSocketAddress> {
+        if (ProfileValidator.isValidIpv4(connectHost)) {
+            return listOf(InetSocketAddress(connectHost, connectPort))
+        }
+        val resolved = try {
+            resolveAddresses(connectHost)
+        } catch (e: UnknownHostException) {
+            val detail = e.message?.takeIf { it.startsWith("Cannot resolve") }
+                ?: "Cannot resolve host '$connectHost'. Check hostname spelling, mobile data/DNS, or disable other VPN apps."
+            throw UnknownHostException(detail)
+        }
+        if (resolved.isEmpty()) {
+            throw UnknownHostException(
+                "Cannot resolve host '$connectHost'. Check hostname spelling, mobile data/DNS, or disable other VPN apps."
+            )
+        }
+        // Prefer IPv4 first because mobile carriers often advertise unreachable IPv6 routes
+        val ordered = resolved.sortedBy { if (it is Inet4Address) 0 else 1 }.take(3)
+        return ordered.map { InetSocketAddress(it, connectPort) }
     }
 
     private fun resolveEffectiveMethod(): SshConnectionMethod {
-        if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
-            // Force Edge SSH onto HTTP CONNECT for every profile, including old imports
-            // that still store websocket/websocket-tls as their connection method.
-            return if (config.effectiveTlsEnabled) {
-                SshConnectionMethod.TLS_PROXY
-            } else {
-                SshConnectionMethod.HTTP_PROXY
-            }
+        val explicit = config.resolvedMethod
+        if (config.resolvedMode == ConnectionMode.EDGE_SSH && !explicit.usesWebSocket) {
+            return if (config.effectiveTlsEnabled) SshConnectionMethod.WEBSOCKET_TLS else SshConnectionMethod.WEBSOCKET
         }
-        return config.resolvedMethod
+        return explicit
     }
 
     private fun wrapWithTls(rawSocket: Socket, host: String, port: Int, sniHost: String): SSLSocket {
@@ -255,7 +296,12 @@ class ProtectedSocketFactory(
     }
 
     companion object {
+        internal val EDGE_WS_FALLBACK_PATHS = listOf(
+            "/", "/ws", "/ssh", "/ssh-ws", "/wss", "/sshws", "/edge", "/websocket"
+        )
+
         private val SCHEME_PREFIX_REGEX = Regex("^(https?|wss?)://", RegexOption.IGNORE_CASE)
+        private val TRAILING_PORT_REGEX = Regex(":\\d{1,5}$")
 
         internal fun normalizeHostEntry(raw: String?): Pair<String?, String?> {
             val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
@@ -288,14 +334,15 @@ class ProtectedSocketFactory(
 
         internal fun resolveSniHost(config: SshProfileConfig, connectHost: String, wsHost: String): String {
             val (explicitSni, _) = normalizeHostEntry(config.tlsServerName)
-            if (explicitSni != null) return explicitSni
+            if (explicitSni != null) return TRAILING_PORT_REGEX.replace(explicitSni, "")
+            val cleanWsHost = TRAILING_PORT_REGEX.replace(wsHost, "")
             if (config.resolvedMode == ConnectionMode.EDGE_SSH &&
                 !config.separateSniHost &&
-                ProfileValidator.isValidEndpointHost(wsHost)
+                ProfileValidator.isValidEndpointHost(cleanWsHost)
             ) {
-                return wsHost
+                return cleanWsHost
             }
-            return connectHost
+            return TRAILING_PORT_REGEX.replace(connectHost, "")
         }
 
         internal fun resolveCandidateWsPaths(config: SshProfileConfig, embeddedPath: String?): List<String> {
@@ -305,8 +352,12 @@ class ProtectedSocketFactory(
             if (configuredPath != null && configuredPath != "/") {
                 return listOf(configuredPath)
             }
-            // WebSocket path handling belongs only to regular SSH WebSocket profiles.
-            // Edge SSH is forced through HTTP CONNECT before this helper can be reached.
+            if (config.resolvedMode == ConnectionMode.EDGE_SSH) {
+                val ordered = ArrayList<String>(EDGE_WS_FALLBACK_PATHS.size + 1)
+                if (embeddedPath != null) ordered += embeddedPath
+                ordered += EDGE_WS_FALLBACK_PATHS
+                return ordered.distinct()
+            }
             return listOfNotNull(embeddedPath, configuredPath ?: "/").distinct().take(1)
         }
     }
@@ -390,21 +441,23 @@ class ProtectedSocketFactory(
         out.flush()
 
         val response = drainHttpHeaderBlock(socket.getInputStream(), maxBytes = 4096)
-        val statusLine = response.lineSequence().firstOrNull()?.trim().orEmpty()
-        val accepted = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(200|101)(?:\\s|$)", RegexOption.IGNORE_CASE)
-            .containsMatchIn(statusLine)
-        if (!accepted) {
-            val diagnostic = statusLine.ifBlank { "empty response (connection closed before HTTP status)" }
+        val statusLine = response.substringBefore("\r\n").trim().ifEmpty { "empty response" }
+        if (!response.contains(" 200") && !response.contains(" 101")) {
             AppLogger.logProfileEvent(
                 LogSeverity.ERROR,
                 "Proxy",
                 isLocked,
-                "${config.host}:${config.port}",
-                "CONNECT rejected: $diagnostic"
+                "$targetHost:$targetPort",
+                "CONNECT rejected: $statusLine"
             )
-            throw IOException("HTTP proxy rejected tunnel request: $diagnostic")
+            val detail = if (statusLine.contains(" 405")) {
+                "HTTP proxy rejected CONNECT ($statusLine). CDN/Edge servers do not accept HTTP CONNECT — switch connection method to WebSocket / TLS."
+            } else {
+                "HTTP proxy rejected tunnel request ($statusLine)."
+            }
+            throw IOException(detail)
         }
-        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel ($statusLine).")
+        AppLogger.info("Proxy", "HTTP proxy accepted CONNECT tunnel.")
     }
 
     private fun sendBoundedPrelude(socket: Socket, template: String, host: String, port: Int) {
@@ -442,7 +495,7 @@ class ProtectedSocketFactory(
             val b = input.read()
             if (b == -1) break
             count++
-            if (sb.length < 512) sb.append(b.toChar())
+            if (sb.length < 128) sb.append(b.toChar())
             if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
                 break
             }

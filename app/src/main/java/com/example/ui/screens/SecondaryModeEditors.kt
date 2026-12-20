@@ -329,9 +329,7 @@ fun EclipseEditorScreen(
                 Text("ECLIPSE", style = MaterialTheme.typography.headlineSmall)
             }
 
-            CoreMissingBanner("ECLIPSE native transport is not bundled in this build. Save encrypted ECLIPSE profiles for future core support.")
-
-            Text("SSH over ECLIPSE", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("SSH over WebSocket / TLS with custom Host, SNI, TLS version, ALPN, path, and optional cert pin.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             OutlinedTextField(
                 value = remarks,

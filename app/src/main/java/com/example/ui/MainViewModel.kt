@@ -15,29 +15,21 @@ import com.example.stats.LiveStatsSnapshot
 import com.example.storage.AppSettings
 import com.example.storage.AppThemeMode
 import com.example.storage.SessionSummaryEntity
-import com.example.tunnel.HealthCheckResult
 import com.example.cloud.CloudConfigRecord
 import com.example.cloud.CloudExportResult
 import com.example.cloud.CloudPassphraseRequiredException
-import com.example.config.ConfigLockField
 import com.example.storage.HardwareId
+import com.example.tunnel.HealthCheckResult
+import com.example.config.ConfigLockField
 import com.example.vpn.VpnRuntimeSnapshot
 import com.example.vpn.VpnState
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 
 data class MainUiMessage(
     val text: String,
@@ -94,86 +86,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cloudPassphraseNeeded = MutableStateFlow<String?>(null)
     val cloudPassphraseNeeded: StateFlow<String?> = _cloudPassphraseNeeded.asStateFlow()
 
-    private val _cloudExports = MutableStateFlow<List<CloudConfigRecord>>(emptyList())
-    val cloudExports: StateFlow<List<CloudConfigRecord>> = _cloudExports.asStateFlow()
-
-    private val _cloudSignedInUid = MutableStateFlow<String?>(runCatching { Firebase.auth.currentUser?.uid }.getOrNull())
-    val cloudSignedInUid: StateFlow<String?> = _cloudSignedInUid.asStateFlow()
+    val cloudExports: StateFlow<List<CloudConfigRecord>> = app.cloudConfigRepository.exportsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _hardwareId = MutableStateFlow("")
     val hardwareId: StateFlow<String> = _hardwareId.asStateFlow()
-
-    private var cloudExportsJob: Job? = null
-
-    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
-        val uid = auth.currentUser?.uid
-        _cloudSignedInUid.value = uid
-        if (uid.isNullOrBlank()) {
-            cloudExportsJob?.cancel()
-            cloudExportsJob = null
-            _cloudExports.value = emptyList()
-        } else {
-            startObservingMyCloudExports()
-        }
-    }
 
     init {
         viewModelScope.launch {
             runCatching { app.profileRepository.getHardwareId() }
                 .onSuccess { _hardwareId.value = it }
         }
-        runCatching {
-            Firebase.auth.addAuthStateListener(authStateListener)
-            viewModelScope.launch {
-                try {
-                    if (Firebase.auth.currentUser == null) {
-                        Firebase.auth.signInAnonymously().await()
-                    }
-                    refreshCloudAuthState()
-                } catch (error: Exception) {
-                    _message.value = MainUiMessage(
-                        "Cloud Config is unavailable: ${error.localizedMessage ?: "anonymous sign-in failed"}. Check Firebase Anonymous Authentication is enabled.",
-                        isError = true
-                    )
-                }
-            }
-            if (!Firebase.auth.currentUser?.uid.isNullOrBlank()) {
-                startObservingMyCloudExports()
-            }
-        }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        cloudExportsJob?.cancel()
-        runCatching { Firebase.auth.removeAuthStateListener(authStateListener) }
-    }
-
-    private fun startObservingMyCloudExports() {
-        cloudExportsJob?.cancel()
-        cloudExportsJob = viewModelScope.launch {
-            app.cloudConfigRepository.observeMyExports()
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    _message.value = MainUiMessage(
-                        (firestoreError ?: error).message ?: "Failed to load cloud exports.",
-                        isError = true
-                    )
-                }
-                .collect { list ->
-                    _cloudExports.value = list
-                }
-        }
-    }
-
-    fun refreshCloudAuthState() {
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-        _cloudSignedInUid.value = uid
-        if (!uid.isNullOrBlank() && cloudExportsJob == null) {
-            startObservingMyCloudExports()
+        viewModelScope.launch {
+            runCatching { app.cloudConfigRepository.loadLocalExports() }
         }
     }
 
@@ -210,6 +135,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCloudPassphrasePrompt() {
         _cloudPassphraseNeeded.value = null
+    }
+
+    fun saveCloudVpsConfig(rawUrl: String, optionalToken: String, updateToken: Boolean = true) {
+        viewModelScope.launch {
+            runCatching {
+                app.settingsStore.setCloudVpsConfig(
+                    rawBaseUrl = rawUrl,
+                    optionalApiToken = optionalToken,
+                    crypto = app.keystoreCrypto,
+                    updateToken = updateToken
+                )
+            }.onSuccess {
+                _message.value = MainUiMessage("VPS Cloud Config endpoint saved.")
+            }.onFailure { err ->
+                _message.value = MainUiMessage(err.message ?: "Invalid VPS URL.", isError = true)
+            }
+        }
+    }
+
+    fun clearCloudVpsConfig() {
+        viewModelScope.launch {
+            app.settingsStore.clearCloudVpsConfig()
+            _message.value = MainUiMessage("VPS Cloud Config endpoint cleared.")
+        }
     }
 
     fun selectProfile(profileId: String) {
@@ -375,7 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     explicitHash
                 }
-                app.cloudConfigRepository.exportToCloud(
+                app.cloudConfigRepository.exportToVps(
                     config = profile.config,
                     label = label,
                     lockEnabled = lockExport,
@@ -388,9 +337,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _cloudExportResult.value = result
                     _message.value = MainUiMessage(
                         if (result.isDeviceBound) {
-                            "Cloud Config locked to Hardware ID and uploaded!"
+                            "Cloud Config locked to Hardware ID and sent to VPS!"
                         } else {
-                            "Cloud Config uploaded! Share the code below."
+                            "Cloud Config uploaded to VPS! Share the code below."
                         }
                     )
                 }.onFailure { err ->
@@ -449,7 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .onSuccess { saved ->
                             app.settingsStore.setSelectedProfileId(saved.id)
                             _pendingImportText.value = null
-                            _message.value = MainUiMessage("Imported \"${fetched.record.label}\" from Cloud.")
+                            _message.value = MainUiMessage("Imported \"${fetched.record.label.ifBlank { saved.displayTitle() }}\" from Cloud.")
                             onSuccess()
                         }
                         .onFailure { err ->
@@ -473,7 +422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCloudExport(codeHash: String) {
         viewModelScope.launch {
             app.cloudConfigRepository.deleteExport(codeHash)
-                .onSuccess { _message.value = MainUiMessage("Cloud export revoked and deleted.") }
+                .onSuccess { _message.value = MainUiMessage("Cloud export revoked and removed.") }
                 .onFailure { err -> _message.value = MainUiMessage(err.message ?: "Failed to delete cloud export.", isError = true) }
         }
     }

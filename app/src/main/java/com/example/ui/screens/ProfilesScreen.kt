@@ -68,16 +68,14 @@ fun ProfilesScreen(
     profiles: List<StoredProfile>,
     selectedProfileId: String?,
     pendingImportFileName: String?,
-    cloudSignedIn: Boolean,
+    vpsBaseUrl: String,
     cloudBusy: Boolean,
     cloudExportResult: CloudExportResult?,
     cloudPassphrasePromptLabel: String?,
     cloudExports: List<CloudConfigRecord>,
     hardwareId: String,
     onCopyHardwareId: (String) -> Unit,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    onSignOutCloud: () -> Unit,
+    onSaveVpsConfig: (String, String) -> Unit,
     onSelect: (String) -> Unit,
     onConnectProfile: (String) -> Unit,
     onOpenModePicker: () -> Unit,
@@ -307,11 +305,10 @@ fun ProfilesScreen(
     if (showImport) {
         ImportProfileDialog(
             selectedFileName = pendingImportFileName,
-            cloudSignedIn = cloudSignedIn,
+            vpsBaseUrl = vpsBaseUrl,
             cloudBusy = cloudBusy,
             cloudPassphrasePromptLabel = cloudPassphrasePromptLabel,
-            onAuthSuccess = onAuthSuccess,
-            onAuthError = onAuthError,
+            onSaveVpsConfig = onSaveVpsConfig,
             onPickSshFile = onPickSshFile,
             onImportSshFile = { pass ->
                 onImportSshFile(pass) { showImport = false }
@@ -329,11 +326,10 @@ fun ProfilesScreen(
     exportTarget?.let { target ->
         ExportProfileDialog(
             profile = target,
-            cloudSignedIn = cloudSignedIn,
+            vpsBaseUrl = vpsBaseUrl,
             cloudBusy = cloudBusy,
             cloudExportResult = cloudExportResult,
-            onAuthSuccess = onAuthSuccess,
-            onAuthError = onAuthError,
+            onSaveVpsConfig = onSaveVpsConfig,
             onExportCloud = { label, lock, fields, pass, exp, bindSelf, targetHwId ->
                 onExportCloud(target.id, label, lock, fields, pass, exp, bindSelf, targetHwId)
             },
@@ -351,12 +347,10 @@ fun ProfilesScreen(
 
     if (showMyCloud) {
         MyCloudExportsDialog(
-            cloudSignedIn = cloudSignedIn,
+            vpsBaseUrl = vpsBaseUrl,
             exports = cloudExports,
-            onAuthSuccess = onAuthSuccess,
-            onAuthError = onAuthError,
+            onSaveVpsConfig = onSaveVpsConfig,
             onDeleteExport = onDeleteCloudExport,
-            onSignOut = onSignOutCloud,
             onDismiss = { showMyCloud = false }
         )
     }
@@ -365,7 +359,7 @@ fun ProfilesScreen(
         AlertDialog(
             onDismissRequest = { showClearAllConfirm = false },
             title = { Text("Clear All Profiles?") },
-            text = { Text("Permanently remove all ${profiles.size} saved profile(s) from this device? Cloud exports you uploaded are not deleted.") },
+            text = { Text("Permanently remove all ${profiles.size} saved profile(s) from this device? Cloud exports on your VPS are not deleted.") },
             confirmButton = {
                 TextButton(
                     onClick = {

@@ -33,8 +33,6 @@ object ProfileValidator {
 
     private val allowedFields = setOf(
         "schemaVersion", "type", "connectionMode", "remarks", "host", "port",
-        // Edge SSH separates the outer endpoint from the SSH service destination.
-        "sshHost", "sshPort",
         "sshUsername", "sshPassword", "payloadHost", "tlsEnabled",
         "tlsServerName", "pinnedHostKeySha256", "remoteDnsHost",
         "connectTimeoutSeconds", "keepAliveIntervalSeconds", "mtu",
@@ -187,7 +185,7 @@ object ProfileValidator {
         }
 
         when (mode) {
-            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> validateSshFields(config, protocol, mode, issues)
+            ConnectionMode.SSH, ConnectionMode.EDGE_SSH -> validateSshFields(config, protocol, issues)
             ConnectionMode.XRAY -> validateV2RayConfig(config.v2rayConfig, issues)
             ConnectionMode.SLOW_DNS -> validateSlowDnsConfig(config, issues)
             ConnectionMode.ECLIPSE -> validateEclipseConfig(config.eclipseConfig, issues)
@@ -212,27 +210,27 @@ object ProfileValidator {
         }
 
         return if (issues.isEmpty()) {
-            val storedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
-            val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || storedMethod.usesTls
-            val normalizedMethod = if (mode == ConnectionMode.EDGE_SSH) {
-                if (effectiveTls) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
-            } else {
-                storedMethod
+            val normalizedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
+            val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || normalizedMethod.usesTls
+            val cleanHost = sanitizeEndpointHost(config.host)
+            val cleanSni = sanitizeSniHost(config.tlsServerName)
+            val cleanWsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("/")) it else "/$it"
             }
             ValidationResult.Valid(
                 config.copy(
                     schemaVersion = SshProfileConfig.CURRENT_SCHEMA_VERSION,
                     connectionMode = mode.wireType,
                     connectionMethod = normalizedMethod.wireType,
-                    host = config.host.trim(),
+                    host = cleanHost,
                     sshUsername = config.sshUsername.trim(),
                     remarks = config.remarks.trim(),
                     tlsEnabled = effectiveTls,
-                    tlsServerName = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() },
+                    tlsServerName = cleanSni,
                     payloadHost = config.payloadHost?.takeIf { it.isNotEmpty() },
                     pinnedHostKeySha256 = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() },
-                    proxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() },
-                    wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() },
+                    proxyHost = config.proxyHost?.trim()?.takeIf { it.isNotEmpty() }?.let { sanitizeEndpointHost(it) },
+                    wsPath = cleanWsPath,
                     wsHostHeader = config.wsHostHeader?.trim()?.takeIf { it.isNotEmpty() },
                     certPinSha256 = config.certPinSha256?.trim()?.takeIf { it.isNotEmpty() },
                     remoteDnsHost = dnsHost,
@@ -247,10 +245,9 @@ object ProfileValidator {
     private fun validateSshFields(
         config: SshProfileConfig,
         protocol: ProtocolType?,
-        mode: ConnectionMode,
         issues: MutableList<ValidationIssue>
     ) {
-        val host = config.host.trim()
+        val host = sanitizeEndpointHost(config.host)
         if (host.isEmpty()) {
             issues += ValidationIssue("$.host", "Server host or IPv4 address is required.")
         } else if (!isValidEndpointHost(host)) {
@@ -276,14 +273,9 @@ object ProfileValidator {
             issues += ValidationIssue("$.sshPassword", "Password exceeds maximum allowed length ($MAX_PASSWORD_LENGTH).")
         }
 
-        val storedMethod = SshConnectionMethod.fromWireType(config.connectionMethod)
-        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || storedMethod.usesTls
-        val method = if (mode == ConnectionMode.EDGE_SSH) {
-            if (effectiveTls) SshConnectionMethod.TLS_PROXY else SshConnectionMethod.HTTP_PROXY
-        } else {
-            storedMethod
-        }
-        val sni = config.tlsServerName?.trim()?.takeIf { it.isNotEmpty() }
+        val method = SshConnectionMethod.fromWireType(config.connectionMethod)
+        val effectiveTls = config.tlsEnabled || protocol == ProtocolType.SSH_TLS || method.usesTls
+        val sni = sanitizeSniHost(config.tlsServerName)
         if (!effectiveTls && sni != null) {
             issues += ValidationIssue(
                 "$.tlsServerName",
@@ -295,7 +287,7 @@ object ProfileValidator {
         }
 
         if (method.usesProxy) {
-            val pHost = config.proxyHost?.trim().orEmpty()
+            val pHost = sanitizeEndpointHost(config.proxyHost.orEmpty())
             if (pHost.isNotEmpty() && !isValidEndpointHost(pHost)) {
                 issues += ValidationIssue("$.proxyHost", "Proxy host must be a valid hostname or IPv4 address.")
             }
@@ -305,11 +297,11 @@ object ProfileValidator {
             }
         }
 
-        val wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }
-        if (mode != ConnectionMode.EDGE_SSH && method.usesWebSocket &&
-            wsPath != null && (!wsPath.startsWith("/") || hasControlChars(wsPath) || wsPath.contains(' '))
-        ) {
-            issues += ValidationIssue("$.wsPath", "WebSocket path must start with '/' and contain no spaces or control characters.")
+        val wsPath = config.wsPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            if (it.startsWith("/")) it else "/$it"
+        }
+        if (wsPath != null && (hasControlChars(wsPath) || wsPath.contains(' '))) {
+            issues += ValidationIssue("$.wsPath", "WebSocket path must contain no spaces or control characters.")
         }
 
         val wsHost = config.wsHostHeader?.trim()?.takeIf { it.isNotEmpty() }
@@ -508,6 +500,20 @@ object ProfileValidator {
                 "Expanded prelude exceeds $MAX_PAYLOAD_EXPANDED_BYTES bytes."
             )
         }
+    }
+
+    private val schemePrefixRegex = Regex("""^(https?|wss?)://""", RegexOption.IGNORE_CASE)
+    private val trailingPortRegex = Regex(""":\d{1,5}$""")
+
+    fun sanitizeEndpointHost(raw: String): String {
+        val withoutScheme = schemePrefixRegex.replace(raw.trim(), "")
+        return withoutScheme.substringBefore('/').substringBefore('?').trim()
+    }
+
+    fun sanitizeSniHost(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleaned = trailingPortRegex.replace(sanitizeEndpointHost(trimmed), "")
+        return cleaned.takeIf { it.isNotEmpty() }
     }
 
     fun isValidIpv4(value: String): Boolean = ipv4Regex.matches(value)

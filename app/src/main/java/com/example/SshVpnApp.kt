@@ -22,10 +22,8 @@ class SshVpnApp : Application() {
         private set
     lateinit var vpnController: VpnController
         private set
-
-    val cloudConfigRepository: com.example.cloud.CloudConfigRepository by lazy {
-        com.example.cloud.CloudConfigRepository(this)
-    }
+    lateinit var cloudConfigRepository: com.example.cloud.VpsCloudConfigRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -39,6 +37,10 @@ class SshVpnApp : Application() {
         )
         statsRepository = StatsRepository(database.statsDao())
         vpnController = VpnController()
-        AppLogger.info("App", "SSH VPN initialized (Keystore AES-256-GCM storage, optional Cloud Config sync).")
+        cloudConfigRepository = com.example.cloud.VpsCloudConfigRepository(
+            settingsStore = settingsStore,
+            keystoreCrypto = keystoreCrypto
+        )
+        AppLogger.info("App", "SSH VPN initialized (Keystore AES-256-GCM storage, account-free VPS Cloud Config).")
     }
 }

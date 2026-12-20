@@ -121,7 +121,8 @@ enum class ConfigLockField(
                     tlsServerName = original.tlsServerName,
                     wsHostHeader = original.wsHostHeader,
                     wsPath = original.wsPath,
-                    separateSniHost = original.separateSniHost
+                    separateSniHost = original.separateSniHost,
+                    edgeFakeSni = original.edgeFakeSni
                 )
             }
             if (isFieldLocked(TLS_SECURITY, isLocked, lockedFields)) {
@@ -131,7 +132,8 @@ enum class ConfigLockField(
                     alpn = original.alpn,
                     certPinSha256 = original.certPinSha256,
                     allowInsecureWithPin = original.allowInsecureWithPin,
-                    pinnedHostKeySha256 = original.pinnedHostKeySha256
+                    pinnedHostKeySha256 = original.pinnedHostKeySha256,
+                    edgeFakeTtl = original.edgeFakeTtl
                 )
             }
             if (isFieldLocked(TUNNEL_DNS, isLocked, lockedFields)) {

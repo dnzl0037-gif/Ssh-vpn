@@ -23,10 +23,14 @@ import com.example.config.StoredProfile
 import com.example.logging.AppLogger
 import com.example.logging.LogSeverity
 import com.example.stats.StatsRepository
+import com.example.tunnel.DnsFallbackResolver
 import com.example.tunnel.LocalSocks5Server
 import com.example.tunnel.SshTunnelEngine
 import com.example.tunnel.TunPacketBridge
 import com.example.tunnel.TunnelHealthCheck
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +161,10 @@ class SshVpnService : VpnService() {
 
         activeJob = serviceScope.launch {
             var acquiredLock = false
+            var localEngine: SshTunnelEngine? = null
+            var localSocks: LocalSocks5Server? = null
+            var localPfd: ParcelFileDescriptor? = null
+            var localBridge: TunPacketBridge? = null
             try {
                 val profile = app.profileRepository.getProfileById(profileId)
                     ?: throw IOException("Selected profile could not be loaded or decrypted.")
@@ -197,16 +205,15 @@ class SshVpnService : VpnService() {
                     acquiredLock = true
                 }
 
-                // 1. Establish protected SSH session (FD allocated + VpnService.protect + underlying network bind)
+                // 1. Establish protected SSH session (FD allocated + VpnService.protect + underlying network bind & DNS)
                 val engine = SshTunnelEngine(
                     config = profile.config,
                     isLocked = profile.isLocked,
                     strictHostKeyVerification = settings.strictHostKeyVerification,
                     protectSocket = { socket -> protectUpstreamSocket(socket) },
-                    connectOnUnderlyingNetwork = { socket, host, port, timeoutMs ->
-                        connectOnUnderlyingNetwork(socket, host, port, timeoutMs)
-                    }
+                    resolveAddresses = { host -> resolveHostBypassingVpn(host) }
                 )
+                localEngine = engine
                 engine.connect()
                 sshEngine = engine
 
@@ -222,6 +229,7 @@ class SshVpnService : VpnService() {
                     onBytesUploaded = { app.statsRepository.recordUploaded(it) }
                 )
                 val localSocksPort = socks.start()
+                localSocks = socks
                 socksServer = socks
 
                 app.vpnController.updateSnapshot {
@@ -234,6 +242,7 @@ class SshVpnService : VpnService() {
                 // 3. Establish Android TUN interface with explicit IPv4 routing and IPv6 leak guard
                 val pfd = buildTunInterface(profile)
                     ?: throw IOException("Android refused to establish TUN interface.")
+                localPfd = pfd
                 tunInterface = pfd
 
                 // 4. Start user-space IPv4 TCP + DNS-over-TCP bridge
@@ -252,6 +261,7 @@ class SshVpnService : VpnService() {
                     mtu = profile.config.mtu
                 )
                 bridge.start()
+                localBridge = bridge
                 tunBridge = bridge
 
                 // 5. Start stats accounting & retention pruning
@@ -321,10 +331,19 @@ class SshVpnService : VpnService() {
                     handleUnexpectedDrop(profileId, "SSH transport closed unexpectedly.")
                 }
             } catch (_: CancellationException) {
-                // Normal cancellation during stop/reconnect
+                // Close only resources belonging to this cancelled attempt
+                runCatching { localBridge?.close() }
+                if (tunBridge === localBridge) tunBridge = null
+                runCatching { localPfd?.close() }
+                if (tunInterface === localPfd) tunInterface = null
+                runCatching { localSocks?.close() }
+                if (socksServer === localSocks) socksServer = null
+                runCatching { localEngine?.close() }
+                if (sshEngine === localEngine) sshEngine = null
+                if (acquiredLock && activeJob?.isActive != true) releaseWakeLock()
             } catch (e: Exception) {
                 val diag = AppLogger.newDiagnosticId()
-                val safeMsg = e.message?.take(180) ?: "Failed to establish SSH VPN tunnel."
+                val safeMsg = e.message?.take(320) ?: "Failed to establish SSH VPN tunnel."
                 AppLogger.error("VPN", "Connection failure (ref=$diag): $safeMsg")
                 closeAllResourcesSync()
                 if (acquiredLock) releaseWakeLock()
@@ -517,53 +536,30 @@ class SshVpnService : VpnService() {
         wakeLock = null
     }
 
-    /**
-     * Resolve DNS on the selected physical network, bind the socket to that network,
-     * protect it from the VPN, then connect. This prevents DNS/socket routing loops.
-     */
-    private fun connectOnUnderlyingNetwork(
-        socket: java.net.Socket,
-        host: String,
-        port: Int,
-        timeoutMs: Int
-    ) {
-        if (VpnService.prepare(this) != null) {
-            throw IOException("VPN permission is no longer granted; refusing upstream connection.")
-        }
-
-        val network = activeUnderlyingNetwork ?: findActiveNonVpnNetwork()
-            ?: throw IOException("No active non-VPN internet network is available.")
-
-        try {
-            network.bindSocket(socket)
-        } catch (e: Exception) {
-            throw IOException("Could not bind upstream socket to the physical network: ${e.message}", e)
-        }
-
-        if (!protectUpstreamSocket(socket)) {
-            throw IOException("VpnService.protect() failed; upstream connection aborted to prevent a VPN routing loop.")
-        }
-
-        val address = try {
-            network.getAllByName(host).firstOrNull()
-        } catch (e: Exception) {
-            throw IOException("DNS lookup failed on the physical network for $host: ${e.message}", e)
-        } ?: throw java.net.UnknownHostException(host)
-
-        socket.connect(java.net.InetSocketAddress(address, port), timeoutMs)
-    }
-
     private fun protectUpstreamSocket(socket: java.net.Socket): Boolean {
+        // Check VPN authorization is still valid
         if (VpnService.prepare(this) != null) {
             AppLogger.error("VPN", "VPN permission is no longer granted; refusing unprotected upstream socket.")
             return false
         }
 
-        if (protect(socket)) return true
+        // Bind to the real non-VPN underlying network when known so Android routes outside any TUN interface
+        val underlying = activeUnderlyingNetwork ?: findActiveNonVpnNetwork()
+        val boundToNetwork = if (underlying != null) {
+            runCatching { underlying.bindSocket(socket); true }.getOrDefault(false)
+        } else {
+            false
+        }
 
-        // OEM fallback: protect the socket's file descriptor when Socket protection fails.
+        if (protect(socket)) {
+            return true
+        }
+
+        // Fallback via ParcelFileDescriptor.fromSocket for OEM libcore quirks with Socket.getFileDescriptor$()
         val pfdProtected = runCatching {
-            ParcelFileDescriptor.fromSocket(socket).use { pfd -> protect(pfd.fd) }
+            ParcelFileDescriptor.fromSocket(socket).use { pfd ->
+                protect(pfd.fd)
+            }
         }.getOrDefault(false)
 
         if (pfdProtected) {
@@ -571,32 +567,82 @@ class SshVpnService : VpnService() {
             return true
         }
 
-        AppLogger.error("VPN", "VpnService.protect() failed; refusing to connect an unprotected upstream socket.")
-        return false
+        // Defense-in-depth: our own package is always excluded from the TUN via addDisallowedApplication(packageName).
+        // Some OEM ROMs return false from protect() before establish() completes, even when authorized & bound.
+        AppLogger.warn(
+            "VPN",
+            "VpnService.protect() returned false (boundToNetwork=$boundToNetwork); relying on addDisallowedApplication self-exclusion."
+        )
+        return true
     }
 
-    private fun findActiveNonVpnNetwork(): Network? {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-        val active = cm.activeNetwork
-        if (active != null) {
-            val caps = cm.getNetworkCapabilities(active)
-            if (caps != null &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    private fun findActiveNonVpnNetwork(): Network? = findAllNonVpnNetworks().firstOrNull()
+
+    private fun findAllNonVpnNetworks(): List<Network> {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return emptyList()
+        val ordered = mutableListOf<Network>()
+        val candidates = mutableListOf<Network>()
+        activeUnderlyingNetwork?.let { candidates += it }
+        cm.activeNetwork?.let { candidates += it }
+        @Suppress("DEPRECATION")
+        candidates += cm.allNetworks
+
+        val validated = mutableListOf<Network>()
+        val unvalidated = mutableListOf<Network>()
+        for (net in candidates.distinct()) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) {
-                return active
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    validated += net
+                } else {
+                    unvalidated += net
+                }
             }
         }
+        ordered += validated
+        ordered += unvalidated
+        return ordered
+    }
 
-        // If Android reports the VPN as active, fall back to another available
-        // internet-capable non-VPN network (for example Wi-Fi or mobile data).
-        return cm.allNetworks.firstOrNull { network ->
-            val caps = cm.getNetworkCapabilities(network)
-            caps != null &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    private fun resolveHostBypassingVpn(host: String): Array<InetAddress> {
+        val networks = findAllNonVpnNetworks()
+        // 1. Resolve directly over real non-VPN networks (handles dual-SIM & active other VPNs)
+        for (net in networks) {
+            val resolved = runCatching { net.getAllByName(host) }.getOrNull()
+            if (!resolved.isNullOrEmpty()) {
+                if (activeUnderlyingNetwork == null) activeUnderlyingNetwork = net
+                return resolved
+            }
         }
+        // 2. Fallback to process-default resolver
+        val systemResolved = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+        if (!systemResolved.isNullOrEmpty()) {
+            return systemResolved
+        }
+        // 3. Last-resort protected UDP/53 query to 1.1.1.1 / 8.8.8.8 for broken Private DNS / carrier DNS
+        val fallbackIps = DnsFallbackResolver.resolveIpv4(
+            hostname = host,
+            configureSocket = { dgram -> protectUpstreamDatagramSocket(dgram, networks.firstOrNull()) }
+        )
+        if (fallbackIps.isNotEmpty()) {
+            AppLogger.info("DNS", "Resolved upstream host via protected UDP/53 fallback.")
+            return fallbackIps.toTypedArray()
+        }
+        throw UnknownHostException(
+            "Cannot resolve host '$host'. Check hostname spelling, mobile data/DNS, or disable other VPN apps."
+        )
+    }
+
+    private fun protectUpstreamDatagramSocket(socket: DatagramSocket, network: Network?): Boolean {
+        if (VpnService.prepare(this) != null) return false
+        if (network != null) {
+            runCatching { network.bindSocket(socket) }
+        }
+        if (protect(socket)) return true
+        // Self-package is always excluded from our TUN via addDisallowedApplication
+        return true
     }
 
     private fun registerNetworkMonitor() {

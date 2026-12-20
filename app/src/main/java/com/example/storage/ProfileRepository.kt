@@ -44,6 +44,7 @@ class ProfileRepository(
         val cleanConfigRaw = (validation as ValidationResult.Valid).value
         val existingRecord = existingId?.let { getProfileById(it) }
         val effectiveLocked = if (existingRecord != null && existingRecord.isLocked) true else isLocked
+        val effectiveDeviceBound = if (existingRecord != null && existingRecord.isDeviceBound) true else isDeviceBound
         val effectiveLockedFields = if (existingRecord != null && existingRecord.isLocked) {
             existingRecord.lockedFields
         } else {
@@ -70,7 +71,7 @@ class ProfileRepository(
         val id = existingId ?: UUID.randomUUID().toString()
         val existing = existingId?.let { profileDao.getById(it) }
         val jsonBytes = ProfileValidator.toJson(cleanConfig).toByteArray(StandardCharsets.UTF_8)
-        val aad = buildMetadataAad(id, effectiveLocked, isDeviceBound, expiresAtUtcEpochMs)
+        val aad = buildMetadataAad(id, effectiveLocked, effectiveDeviceBound, expiresAtUtcEpochMs)
 
         val encrypted = try {
             keystoreCrypto.encrypt(jsonBytes, aad)
@@ -82,7 +83,7 @@ class ProfileRepository(
             id = id,
             protocolWireType = cleanConfig.connectionMode,
             isLocked = effectiveLocked,
-            isDeviceBound = isDeviceBound,
+            isDeviceBound = effectiveDeviceBound,
             expiresAtUtcEpochMs = expiresAtUtcEpochMs,
             encryptedPayload = encrypted,
             createdAtEpochMs = existing?.createdAtEpochMs ?: now,
@@ -93,7 +94,7 @@ class ProfileRepository(
             id = id,
             config = cleanConfig,
             isLocked = effectiveLocked,
-            isDeviceBound = isDeviceBound,
+            isDeviceBound = effectiveDeviceBound,
             expiresAtUtcEpochMs = expiresAtUtcEpochMs,
             createdAtEpochMs = entity.createdAtEpochMs,
             updatedAtEpochMs = entity.updatedAtEpochMs

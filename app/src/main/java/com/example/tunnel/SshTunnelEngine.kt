@@ -6,10 +6,13 @@ import com.example.logging.LogSeverity
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import java.io.Closeable
 import java.io.IOException
+import java.net.InetAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Properties
@@ -25,7 +28,7 @@ class SshTunnelEngine(
     private val isLocked: Boolean,
     private val strictHostKeyVerification: Boolean,
     private val protectSocket: (Socket) -> Boolean,
-    private val connectOnUnderlyingNetwork: ((Socket, String, Int, Int) -> Unit)? = null
+    private val resolveAddresses: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
 ) : Closeable {
 
     @Volatile
@@ -40,33 +43,24 @@ class SshTunnelEngine(
         check(!closed.get()) { "SSH engine is already closed." }
 
         val jsch = JSch()
-        val edgeMode = config.resolvedMode == com.example.config.ConnectionMode.EDGE_SSH
-        val sshHost = if (edgeMode) config.sshHost?.trim()?.takeIf { it.isNotEmpty() } ?: config.host else config.host
-        val sshPort = if (edgeMode) config.sshPort else config.port
-        val s = jsch.getSession(config.sshUsername, sshHost, sshPort)
+        val s = jsch.getSession(config.sshUsername, config.host, config.port)
         s.setPassword(config.sshPassword)
-        s.setSocketFactory(
-            ProtectedSocketFactory(
-                config = config,
-                protectSocket = protectSocket,
-                isLocked = isLocked,
-                connectOnUnderlyingNetwork = connectOnUnderlyingNetwork
-            )
-        )
+        s.setSocketFactory(ProtectedSocketFactory(config, protectSocket, isLocked, resolveAddresses))
 
         val props = Properties().apply {
             // Host key checking is enforced by our UserInfo/HostKey verifier below
             put("StrictHostKeyChecking", "no")
             put("PreferredAuthentications", "password,keyboard-interactive")
             put("Compression", "none")
-            // Prioritize fast AEAD ciphers & modern EtM MACs for Edge SSH throughput
+            // Prioritize fast AEAD ciphers & modern EtM MACs for Edge SSH throughput,
+            // with broad compatibility fallbacks for older OpenSSH/Dropbear servers
             put(
                 "cipher.c2s",
-                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr"
+                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes256-cbc"
             )
             put(
                 "cipher.s2c",
-                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr"
+                "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes256-cbc"
             )
             put(
                 "mac.c2s",
@@ -78,7 +72,7 @@ class SshTunnelEngine(
             )
             put(
                 "kex",
-                "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256"
+                "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group14-sha256,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha1"
             )
         }
         s.setConfig(props)
@@ -89,13 +83,38 @@ class SshTunnelEngine(
         }
 
         val expectedPin = config.pinnedHostKeySha256?.trim()?.takeIf { it.isNotEmpty() }
-        s.userInfo = object : UserInfo {
+        s.userInfo = object : UserInfo, UIKeyboardInteractive {
             override fun getPassphrase(): String? = null
             override fun getPassword(): String = config.sshPassword
             override fun promptPassword(message: String?): Boolean = true
             override fun promptPassphrase(message: String?): Boolean = false
             override fun promptYesNo(message: String?): Boolean = true
-            override fun showMessage(message: String?) = Unit
+            override fun showMessage(message: String?) {
+                val raw = message?.trim().orEmpty()
+                if (raw.isEmpty()) return
+                if (isLocked) {
+                    AppLogger.info("SSH", "[banner] Received server banner.")
+                } else {
+                    val plain = raw
+                        .replace(Regex("<[^>]*>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(300)
+                    if (plain.isNotEmpty()) {
+                        AppLogger.info("SSH", "[banner] $plain")
+                    }
+                }
+            }
+            override fun promptKeyboardInteractive(
+                destination: String?,
+                name: String?,
+                instruction: String?,
+                prompt: Array<out String>?,
+                echo: BooleanArray?
+            ): Array<String>? {
+                if (prompt.isNullOrEmpty()) return emptyArray()
+                return Array(prompt.size) { config.sshPassword }
+            }
         }
 
         try {
@@ -140,12 +159,27 @@ class SshTunnelEngine(
         } catch (e: Exception) {
             runCatching { s.disconnect() }
             if (e is IOException) throw e
+            val causeIo = e.cause as? IOException
+            if (causeIo != null) throw causeIo
+            val rawMessage = e.message.orEmpty()
+            val cleanedMessage = rawMessage
+                .replace(Regex("^Session\\.connect:\\s*[\\w.$]+:\\s*"), "")
+                .replace(Regex("^Session\\.connect:\\s*"), "")
+                .trim()
             val safeReason = when {
-                e.message?.contains("Auth fail", ignoreCase = true) == true ->
+                cleanedMessage.contains("UnknownHostException", ignoreCase = true) -> {
+                    val host = cleanedMessage.substringAfterLast(":").trim().ifEmpty { config.host }
+                    "Cannot resolve host '$host'. Check hostname spelling, mobile data/DNS, or disable other VPN apps."
+                }
+                cleanedMessage.contains("Auth fail", ignoreCase = true) ->
                     "Authentication failed (check username/password)."
-                e.message?.contains("fingerprint mismatch", ignoreCase = true) == true ->
+                cleanedMessage.contains("fingerprint mismatch", ignoreCase = true) ->
                     "SSH host key fingerprint mismatch."
-                else -> e.message ?: "SSH handshake failed."
+                cleanedMessage.isNotEmpty() -> cleanedMessage
+                else -> "SSH handshake failed."
+            }
+            if (e.cause is UnknownHostException) {
+                throw UnknownHostException(safeReason)
             }
             throw IOException(safeReason, e)
         }

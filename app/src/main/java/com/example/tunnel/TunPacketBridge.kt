@@ -75,6 +75,7 @@ class TunPacketBridge(
     private val running = AtomicBoolean(false)
     private val writeLock = Any()
     private val flows = ConcurrentHashMap<FlowKey, TcpFlow>()
+    private val connectingFlows = ConcurrentHashMap.newKeySet<FlowKey>()
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
     private val executor = Executors.newCachedThreadPool()
     private val inputStream = FileInputStream(tunFd)
@@ -101,7 +102,6 @@ class TunPacketBridge(
             when (version) {
                 6 -> {
                     // Blackhole route captured IPv6 packet; drop explicitly so it cannot leak.
-                    onUdpDropped()
                 }
                 4 -> handleIpv4Packet(packet, length)
             }
@@ -241,16 +241,18 @@ class TunPacketBridge(
         val key = FlowKey(srcIp, srcPort, dstIp, dstPort)
 
         if (isRst) {
+            connectingFlows.remove(key)
             flows.remove(key)?.closeQuietly()
             return
         }
 
         if (isSyn && !isAck) {
-            if (flows.containsKey(key)) return
-            if (flows.size >= maxActiveFlows) {
-                sendTcpControl(key, seq = 0L, ack = seq + 1, flags = FLAG_RST or FLAG_ACK)
+            if (flows.containsKey(key) || connectingFlows.contains(key)) return
+            if (flows.size + connectingFlows.size >= maxActiveFlows) {
+                sendTcpControl(key, seq = 0L, ack = (seq + 1) and 0xFFFFFFFFL, flags = FLAG_RST or FLAG_ACK)
                 return
             }
+            if (!connectingFlows.add(key)) return
             val destIpStr = ipv4ToString(dstIp)
             executor.submit { openAndServeTcpFlow(key, destIpStr, dstPort, clientIsn = seq) }
             return
@@ -278,11 +280,16 @@ class TunPacketBridge(
             }
         }
 
-        if (isFin) {
-            flow.clientNextSeq = (flow.clientNextSeq + 1) and 0xFFFFFFFFL
-            flow.clientFinSent = true
-            sendTcpControl(key, seq = flow.serverNextSeq, ack = flow.clientNextSeq, flags = FLAG_ACK)
-            scheduleUploadDrain(flow)
+        if (isFin && !flow.clientFinSent) {
+            val finSeq = (seq + payloadLen) and 0xFFFFFFFFL
+            if (finSeq == flow.clientNextSeq) {
+                flow.clientNextSeq = (flow.clientNextSeq + 1) and 0xFFFFFFFFL
+                flow.clientFinSent = true
+                sendTcpControl(key, seq = flow.serverNextSeq, ack = flow.clientNextSeq, flags = FLAG_ACK)
+                scheduleUploadDrain(flow)
+            } else {
+                sendTcpControl(key, seq = flow.serverNextSeq, ack = flow.clientNextSeq, flags = FLAG_ACK)
+            }
         }
     }
 
@@ -327,12 +334,22 @@ class TunPacketBridge(
     }
 
     private fun openAndServeTcpFlow(key: FlowKey, destHost: String, destPort: Int, clientIsn: Long) {
-        val upstream = openUpstreamChannel(destHost, destPort)
+        val upstream = try {
+            openUpstreamChannel(destHost, destPort)
+        } catch (_: Exception) {
+            null
+        }
         if (upstream == null) {
+            connectingFlows.remove(key)
             sendTcpControl(key, seq = 0L, ack = (clientIsn + 1) and 0xFFFFFFFFL, flags = FLAG_RST or FLAG_ACK)
             return
         }
         val (upIn, upOut) = upstream
+        if (!connectingFlows.remove(key) || !running.get()) {
+            runCatching { upIn.close() }
+            runCatching { upOut.close() }
+            return
+        }
         val serverIsn = Random.nextLong(1_000_000L, 2_000_000_000L)
         val flow = TcpFlow(
             key = key,
@@ -389,6 +406,7 @@ class TunPacketBridge(
                 sendTcpControl(key, seq = flow.serverNextSeq, ack = flow.clientNextSeq, flags = FLAG_RST or FLAG_ACK)
             }
         } finally {
+            connectingFlows.remove(key)
             flows.remove(key)
             flow.closeQuietly()
         }
@@ -546,6 +564,7 @@ class TunPacketBridge(
 
     override fun close() {
         if (running.compareAndSet(true, false)) {
+            connectingFlows.clear()
             flows.values.forEach { it.closeQuietly() }
             flows.clear()
             dnsCache.clear()

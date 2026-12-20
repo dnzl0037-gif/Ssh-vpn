@@ -1,30 +1,67 @@
 package com.example.cloud
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import com.example.storage.BundlePayload
+import com.squareup.moshi.JsonClass
 
-@Keep
-@IgnoreExtraProperties
+/**
+ * Metadata and encrypted payload envelope stored on the user's VPS Cloud Config endpoint
+ * and mirrored locally (encrypted via Android Keystore) for "My Cloud Exports".
+ */
+@JsonClass(generateAdapter = true)
 data class CloudConfigRecord(
-    @DocumentId val id: String = "",
-    val ownerUid: String = "",
+    val id: String = "",
     val label: String = "",
-    val mode: String = "ssh",
     val displayCode: String = "",
-    val encryptedPayload: String = "",
+    val mode: String = "ssh",
     val lockEnabled: Boolean = false,
     val lockedFields: List<String> = emptyList(),
+    val isDeviceBound: Boolean = false,
     val passphraseProtected: Boolean = false,
     val expiresAtMs: Long? = null,
-    val schemaVersion: Int = 1,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-) {
-    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val exp = expiresAtMs ?: return false
-        return nowMs >= exp
-    }
-}
+    val createdAtMs: Long = 0L,
+    val encryptedPayload: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+internal data class VpsCreateRequest(
+    val id: String,
+    val label: String,
+    val mode: String,
+    val lockEnabled: Boolean,
+    val lockedFields: List<String>,
+    val isDeviceBound: Boolean,
+    val passphraseProtected: Boolean,
+    val expiresAtMs: Long?,
+    val createdAtMs: Long,
+    val encryptedPayload: String
+)
+
+@JsonClass(generateAdapter = true)
+internal data class VpsCreateResponse(
+    val id: String? = null,
+    val code: String? = null,
+    val displayCode: String? = null
+)
+
+data class CloudExportResult(
+    val id: String,
+    val code: CloudConfigCode,
+    val displayCode: String,
+    val label: String,
+    val lockEnabled: Boolean,
+    val lockedFields: List<String>,
+    val isDeviceBound: Boolean,
+    val passphraseProtected: Boolean,
+    val expiresAtMs: Long?
+)
+
+data class CloudFetchResult(
+    val record: CloudConfigRecord,
+    val decryptedPayload: BundlePayload
+)
+
+class CloudPassphraseRequiredException(val label: String) :
+    Exception("\"$label\" requires an extra passphrase to unlock.")
+
+class CloudVpsNotConfiguredException :
+    IllegalStateException("Enter your VPS Cloud Config URL first (no Google login required).")

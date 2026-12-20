@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.storage.AppSettings
 import com.example.storage.AppThemeMode
@@ -69,6 +71,8 @@ fun SettingsScreen(
     onSelectTheme: (AppThemeMode) -> Unit,
     onCopyHardwareId: (String) -> Unit,
     onSaveHealthCheckUrl: (String) -> Unit,
+    onSaveCloudVps: (String, String, Boolean) -> Unit,
+    onClearCloudVps: () -> Unit,
     onRunHealthCheck: () -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
     onSetBackoffCap: (Int) -> Unit,
@@ -83,6 +87,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val vpnColors = LocalVpnColors.current
     var urlDraft by remember(settings.healthCheckUrl) { mutableStateOf(settings.healthCheckUrl) }
+    var vpsUrlDraft by remember(settings.cloudVpsBaseUrl) { mutableStateOf(settings.cloudVpsBaseUrl) }
+    var vpsTokenDraft by remember { mutableStateOf("") }
     var backoffSlider by remember(settings.reconnectMaxBackoffSeconds) {
         mutableFloatStateOf(settings.reconnectMaxBackoffSeconds.toFloat())
     }
@@ -181,6 +187,63 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Share")
+                    }
+                }
+            }
+
+            // Account-free VPS Cloud Config endpoint configuration
+            SettingsCard(title = "VPS Cloud Config Server", icon = Icons.Rounded.Cloud) {
+                Text(
+                    "Link your own VPS HTTPS endpoint for Cloud Config export & import — no Google login required. Payloads are end-to-end encrypted on device (POST /, GET /{id}, DELETE /{id}).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = vpsUrlDraft,
+                    onValueChange = { vpsUrlDraft = it },
+                    label = { Text("VPS HTTPS URL") },
+                    placeholder = { Text("https://your-vps.example.com/api/cloud-configs") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_vps_url_input")
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = vpsTokenDraft,
+                    onValueChange = { vpsTokenDraft = it },
+                    label = {
+                        Text(if (settings.hasCloudVpsToken) "API Token (saved — leave blank to keep)" else "API Token (optional)")
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_vps_token_input")
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSaveCloudVps(vpsUrlDraft, vpsTokenDraft, vpsTokenDraft.isNotBlank())
+                            vpsTokenDraft = ""
+                        },
+                        modifier = Modifier.testTag("settings_vps_save_button")
+                    ) {
+                        Text("Save VPS")
+                    }
+                    if (settings.cloudVpsBaseUrl.isNotBlank() || settings.hasCloudVpsToken) {
+                        OutlinedButton(
+                            onClick = {
+                                vpsUrlDraft = ""
+                                vpsTokenDraft = ""
+                                onClearCloudVps()
+                            },
+                            modifier = Modifier.testTag("settings_vps_clear_button")
+                        ) {
+                            Text("Clear")
+                        }
                     }
                 }
             }

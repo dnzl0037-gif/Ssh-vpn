@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +26,7 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
@@ -75,11 +75,10 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun ImportProfileDialog(
     selectedFileName: String?,
-    cloudSignedIn: Boolean,
+    vpsBaseUrl: String,
     cloudBusy: Boolean,
     cloudPassphrasePromptLabel: String?,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
+    onSaveVpsConfig: (String, String) -> Unit,
     onPickSshFile: () -> Unit,
     onImportSshFile: (String) -> Unit,
     onImportCloudCode: (String, String) -> Unit,
@@ -91,6 +90,7 @@ fun ImportProfileDialog(
     var cloudCodeInput by remember { mutableStateOf("") }
     var cloudPassphrase by remember { mutableStateOf("") }
 
+    val vpsConfigured = vpsBaseUrl.isNotBlank()
     val (charCount, emojiCount) = remember(cloudCodeInput) { CloudConfigCode.countParts(cloudCodeInput) }
     val parsedCloudCode = remember(cloudCodeInput) { CloudConfigCode.parse(cloudCodeInput) }
 
@@ -164,22 +164,21 @@ fun ImportProfileDialog(
                     )
                 } else {
                     Text(
-                        "Enter the 20-character Cloud Config code shared by the creator.",
+                        "Enter the 6-character + 8-emoji Cloud Config code from your VPS — no login required.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!cloudSignedIn) {
-                        CloudSignInCard(
-                            description = "Preparing your secure Cloud Config session…",
-                            onAuthSuccess = onAuthSuccess,
-                            onAuthError = onAuthError
+                    if (!vpsConfigured) {
+                        VpsServerSetupCard(
+                            description = "Link your VPS Cloud Config HTTPS endpoint to fetch configs without Google login.",
+                            onSave = onSaveVpsConfig
                         )
                     } else {
                         OutlinedTextField(
                             value = cloudCodeInput,
                             onValueChange = { cloudCodeInput = it },
                             label = { Text("Cloud Config Code") },
-                            placeholder = { Text("AB3K9P7Q2R8T4V6W9X3Z") },
+                            placeholder = { Text("AB3K9P • 🔥🚀🛡⚡🌐🔑💎🛰") },
                             singleLine = false,
                             maxLines = 2,
                             trailingIcon = {
@@ -195,9 +194,9 @@ fun ImportProfileDialog(
                             },
                             supportingText = {
                                 val status = if (parsedCloudCode != null) {
-                                    "Valid code: 20/20 characters"
+                                    "Valid code: 6/6 text • 8/8 emojis"
                                 } else {
-                                    "$charCount/20 characters"
+                                    "$charCount/6 text • $emojiCount/8 emojis"
                                 }
                                 Text(
                                     text = status,
@@ -241,7 +240,7 @@ fun ImportProfileDialog(
                 ) {
                     Text("Decrypt & Import")
                 }
-            } else if (cloudSignedIn) {
+            } else if (vpsConfigured) {
                 Button(
                     onClick = { onImportCloudCode(cloudCodeInput, cloudPassphrase) },
                     enabled = !cloudBusy && parsedCloudCode != null,
@@ -268,11 +267,10 @@ fun ImportProfileDialog(
 @Composable
 fun ExportProfileDialog(
     profile: StoredProfile,
-    cloudSignedIn: Boolean,
+    vpsBaseUrl: String,
     cloudBusy: Boolean,
     cloudExportResult: CloudExportResult?,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
+    onSaveVpsConfig: (String, String) -> Unit,
     onExportCloud: (String, Boolean, List<String>, String, Long?, Boolean, String?) -> Unit,
     onExportSshFile: (String, Boolean, List<String>, Boolean, Long?, String?) -> Unit,
     onDismiss: () -> Unit
@@ -297,6 +295,7 @@ fun ExportProfileDialog(
     var targetHardwareId by remember { mutableStateOf("") }
     var expiryDays by remember { mutableStateOf("") }
 
+    val vpsConfigured = vpsBaseUrl.isNotBlank()
     val targetHwValid = remember(hwBindMode, targetHardwareId) {
         hwBindMode != 2 || HardwareId.isValid(targetHardwareId)
     }
@@ -317,12 +316,12 @@ fun ExportProfileDialog(
                         result = cloudExportResult,
                         onCopy = {
                             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Cloud Config Code", cloudExportResult.code.display))
+                            cb.setPrimaryClip(ClipData.newPlainText("Cloud Config Code", cloudExportResult.displayCode))
                         },
                         onShare = {
                             val shareText = buildString {
                                 append("SSH VPN Cloud Config: ${cloudExportResult.label}\n")
-                                append("Code: ${cloudExportResult.code.display}\n")
+                                append("Code: ${cloudExportResult.displayCode}\n")
                                 if (cloudExportResult.lockEnabled) {
                                     append("Mode: Locked (${cloudExportResult.lockedFields.size} features locked)\n")
                                 } else {
@@ -540,15 +539,14 @@ fun ExportProfileDialog(
                     }
 
                     if (exportTab == 0) {
-                        if (!cloudSignedIn) {
-                            CloudSignInCard(
-                                description = "Preparing your secure Cloud Config session…",
-                                onAuthSuccess = onAuthSuccess,
-                                onAuthError = onAuthError
+                        if (!vpsConfigured) {
+                            VpsServerSetupCard(
+                                description = "Link your VPS Cloud Config HTTPS endpoint to publish configs and receive a share code — no Google login.",
+                                onSave = onSaveVpsConfig
                             )
                         } else {
                             Text(
-                                "Generates a randomized 20-character code. Payload is end-to-end encrypted with AES-256-GCM before upload.",
+                                "Encrypts locally with AES-256-GCM, uploads to your VPS, and returns a 6-character + 8-emoji share code.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -618,7 +616,7 @@ fun ExportProfileDialog(
             if (cloudExportResult != null) {
                 Button(onClick = onDismiss) { Text("Done") }
             } else if (exportTab == 0) {
-                if (cloudSignedIn) {
+                if (vpsConfigured) {
                     Button(
                         enabled = !cloudBusy && (!lockExport || selectedLockFields.isNotEmpty()) && targetHwValid,
                         onClick = {
@@ -679,6 +677,78 @@ fun ExportProfileDialog(
 }
 
 @Composable
+private fun VpsServerSetupCard(
+    description: String,
+    onSave: (String, String) -> Unit
+) {
+    var urlDraft by remember { mutableStateOf("") }
+    var tokenDraft by remember { mutableStateOf("") }
+    val validUrl = urlDraft.trim().startsWith("https://", ignoreCase = true)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "VPS Cloud Config Endpoint",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = urlDraft,
+                onValueChange = { urlDraft = it },
+                label = { Text("VPS HTTPS URL") },
+                placeholder = { Text("https://your-vps.example.com/api/cloud-configs") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vps_inline_url_input")
+            )
+            OutlinedTextField(
+                value = tokenDraft,
+                onValueChange = { tokenDraft = it },
+                label = { Text("API Token (optional)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vps_inline_token_input")
+            )
+            Button(
+                onClick = { onSave(urlDraft.trim(), tokenDraft.trim()) },
+                enabled = validUrl,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vps_inline_save_button")
+            ) {
+                Text("Save VPS Endpoint")
+            }
+        }
+    }
+}
+
+@Composable
 private fun CloudExportSuccessCard(
     result: CloudExportResult,
     onCopy: () -> Unit,
@@ -719,16 +789,34 @@ private fun CloudExportSuccessCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = result.code.textPart,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        letterSpacing = 4.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                    textAlign = TextAlign.Center
-                )
+                val usingLocalFormat = result.displayCode == result.code.display
+                if (usingLocalFormat) {
+                    Text(
+                        text = result.code.textPart,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            letterSpacing = 4.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = result.code.emojis.joinToString(""),
+                        fontSize = 24.sp,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    Text(
+                        text = result.displayCode,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
         Row(
@@ -750,36 +838,11 @@ private fun CloudExportSuccessCard(
 }
 
 @Composable
-private fun CloudSignInCard(
-    description: String,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
 fun MyCloudExportsDialog(
-    cloudSignedIn: Boolean,
+    vpsBaseUrl: String,
     exports: List<CloudConfigRecord>,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
+    onSaveVpsConfig: (String, String) -> Unit,
     onDeleteExport: (String) -> Unit,
-    onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -794,15 +857,24 @@ fun MyCloudExportsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!cloudSignedIn) {
-                    CloudSignInCard(
-                        description = "Preparing your secure Cloud Config session…",
-                        onAuthSuccess = onAuthSuccess,
-                        onAuthError = onAuthError
+                if (vpsBaseUrl.isBlank()) {
+                    VpsServerSetupCard(
+                        description = "Set your VPS Cloud Config endpoint in order to publish or revoke Cloud Configs — no Google account needed.",
+                        onSave = onSaveVpsConfig
                     )
-                } else if (exports.isEmpty()) {
+                } else {
                     Text(
-                        "You haven't exported any Cloud Configs yet. Tap Share on any profile and pick Cloud Export.",
+                        text = "VPS: $vpsBaseUrl",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (exports.isEmpty()) {
+                    Text(
+                        "You haven't published any Cloud Configs from this device yet. Tap Share on any profile and pick Cloud Export.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -866,11 +938,6 @@ fun MyCloudExportsDialog(
         },
         confirmButton = {
             Button(onClick = onDismiss) { Text("Close") }
-        },
-        dismissButton = {
-            if (cloudSignedIn) {
-                TextButton(onClick = onSignOut) { Text("Sign Out") }
-            }
         }
     )
 }

@@ -298,6 +298,7 @@ class WebSocketTunnelSocket(
             val req = buildString {
                 append("GET ").append(safePath).append(" HTTP/1.1\r\n")
                 append("Host: ").append(hostHeader).append("\r\n")
+                append("User-Agent: Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36\r\n")
                 append("Upgrade: websocket\r\n")
                 append("Connection: Upgrade\r\n")
                 append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
@@ -354,30 +355,14 @@ class WebSocketTunnelSocket(
             val headerText = headerBytes.toString(StandardCharsets.US_ASCII.name())
             val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
             val statusLine = lines.firstOrNull() ?: throw IOException("Empty WebSocket upgrade response.")
-            if (!statusLine.matches(Regex("^HTTP/1\\.[01] 101(?:\\s.*)?$"))) {
-                val safeDiagnosticHeaders = lines.drop(1)
-                    .mapNotNull { line ->
-                        val separator = line.indexOf(':')
-                        if (separator <= 0) return@mapNotNull null
-                        val name = line.substring(0, separator).trim()
-                        val value = line.substring(separator + 1).trim()
-                        val allowed = setOf(
-                            "server", "location", "content-type", "via",
-                            "www-authenticate", "upgrade", "connection",
-                            "cf-ray", "x-cache"
-                        )
-                        if (name.lowercase() in allowed && value.isNotEmpty()) {
-                            "$name: ${value.take(160)}"
-                        } else null
-                    }
-                    .take(8)
-                val details = safeDiagnosticHeaders.takeIf { it.isNotEmpty() }
-                    ?.joinToString("; ", prefix = " Response details: ")
-                    .orEmpty()
-                val message = if (statusLine.startsWith("SSH-")) {
-                    "Server answered with raw SSH banner ($statusLine) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
-                } else {
-                    "WebSocket upgrade rejected: $statusLine (Host=$hostHeader, path=$safePath).$details Check the provider's required WebSocket Host, SNI, port and exact path."
+            if (!statusLine.contains(" 101")) {
+                val message = when {
+                    statusLine.startsWith("SSH-") ->
+                        "Server answered with raw SSH banner ($statusLine) instead of WebSocket HTTP 101 for Host=$hostHeader path=$safePath."
+                    statusLine.contains(" 403") ->
+                        "WebSocket upgrade rejected ($statusLine) for Host=$hostHeader, path=$safePath. CDN/WAF blocked the request — check Host/SNI pairing, retry if rate-limited, or verify the server uses WebSocket rather than XHTTP/SplitHTTP."
+                    else ->
+                        "WebSocket upgrade rejected: $statusLine (Host=$hostHeader, path=$safePath)"
                 }
                 throw WebSocketRejectedException(
                     statusLine = statusLine,
