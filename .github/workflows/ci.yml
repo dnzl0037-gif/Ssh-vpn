@@ -110,7 +110,14 @@ jobs:
           ls -lh "$DEST"
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon -Drobolectric.offline=true -Drobolectric.dependency.dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7" -Drobolectric.dependency.repo.url="https://maven-central.storage-download.googleapis.com/maven2"
+        run: |
+          set -o pipefail
+          mkdir -p build
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon \
+            -Drobolectric.offline=true \
+            -Drobolectric.dependency.dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7" \
+            -Drobolectric.dependency.repo.url="https://maven-central.storage-download.googleapis.com/maven2" \
+            2>&1 | tee build/ci-unit-test.log
 
       - name: Print unit test failure details
         if: failure()
@@ -133,6 +140,30 @@ jobs:
                   out.write("### Failed unit tests\n")
                   for name, msg in failures:
                       out.write(f"- `{name}`: {msg}\n")
+          log_path = "build/ci-unit-test.log"
+          if not failures and os.path.exists(log_path):
+              with open(log_path, "r", errors="replace") as lf:
+                  lines = lf.read().splitlines()
+              error_lines = [
+                  ln for ln in lines
+                  if ln.startswith("e: ")
+                  or "FAILURE:" in ln
+                  or "What went wrong:" in ln
+                  or "Unresolved reference" in ln
+                  or ln.lstrip().startswith("> ")
+              ]
+              tail = "\n".join(lines[-80:])
+              if error_lines:
+                  for ln in error_lines[:15]:
+                      safe = ln.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error title=Gradle failure::{safe[:500]}")
+              if summary_path:
+                  with open(summary_path, "a") as out:
+                      out.write("### Gradle failure log (no JUnit XML failures emitted)\n")
+                      if error_lines:
+                          out.write("**Key errors:**\n```\n" + "\n".join(error_lines[:30]) + "\n```\n")
+                      out.write("<details><summary>Last 80 lines of build/ci-unit-test.log</summary>\n\n```\n")
+                      out.write(tail + "\n```\n</details>\n")
           PY
 
       - name: Upload unit test report on failure
@@ -141,6 +172,7 @@ jobs:
         with:
           name: unit-test-reports
           path: |
+            build/ci-unit-test.log
             app/build/test-results/testDebugUnitTest/
             app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
